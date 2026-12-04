@@ -39,11 +39,12 @@ enum ToyArch: String, CaseIterable {
         }
     }
     /// Without a drafter: LFM2.5, toy-granite, toy-nemotron, toy-glm and toy-lfm3 (their families have none in the
-    /// engine). toy-gemma4's is a DFlash v1 like z-lab's for the 26B-A4B (writeToyDrafterV1) and toy-gptoss's one like
-    /// z-lab's for gpt-oss 20b (writeToyDrafterGptOss: heads of 64 with biases and YaRN; gpt-oss runs without a drafter
-    /// by default, so ingot-dev gen takes it with --drafter). The drafter is written after the weights with its own seed,
-    /// so the toy's weights do not depend on it.
-    var hasDrafter: Bool { ![.lfm, .granite, .nemotron, .glm, .lfm3, .qwen4].contains(self) }
+    /// engine). toy-qwen4-moe's has RadixArk's Qwen4-35B-A3B DFlash2 shape (16/2 heads, causal block, context of the
+    /// first 3 layers: the engine taps the next layer's input). toy-gemma4's is a DFlash v1 like z-lab's for the
+    /// 26B-A4B (writeToyDrafterV1) and toy-gptoss's one like z-lab's for gpt-oss 20b (writeToyDrafterGptOss: heads of
+    /// 64 with biases and YaRN; gpt-oss runs without a drafter by default, so ingot-dev gen takes it with --drafter).
+    /// The drafter is written after the weights with its own seed, so the toy's weights do not depend on it.
+    var hasDrafter: Bool { ![.lfm, .granite, .nemotron, .glm, .lfm3].contains(self) }
 }
 
 /// Generator constants; the cuts against the real model are in IngotBench (`ToyCut`, Sources/IngotBench/ToyConfig.swift).
@@ -308,11 +309,15 @@ private func writeToyQwen(_ dir: URL, seed: UInt64, _ d: ToyDims, routerGain: Fl
 /// DFlash2 drafter (bf16; the engine quantizes it to 4 bits on load): 1 layer, context of the model's 4 layers, with
 /// the model's hidden (Drafter requires it) and intermediate of 3 × hidden (that of the real Qwen3.6 and Flash-Next).
 /// `dflash`: keys that replace or extend the dflash_config (toy-muse's block 16 and logits post-processing).
+/// toy-qwen4-moe's as RadixArk's Qwen4-35B-A3B one: 16/2 heads (the `_kv2` kernels), `is_causal` and the context of
+/// layers 0-2 (the engine captures the input of the layer after each).
 private func writeToyDrafter(
     _ dir: URL, arch: ToyArch, hidden H: Int, seed: UInt64, dflash: [String: Any] = [:]
 ) throws {
     let inter = 3 * H
-    let targets = Array(0..<ToySpec.layers)
+    let qwen4 = arch == .qwen4
+    let targets = Array(0..<(qwen4 ? ToySpec.layers - 1 : ToySpec.layers))
+    let (qh, kvh) = qwen4 ? (16, 2) : (32, 8)
     let st = ToySafetensors(seed: seed ^ 0xD4AF)
     func w(_ n: String, _ rows: Int, _ cols: Int, gain: Float = 2) {
         let sd = gain / Float(cols).squareRoot()
@@ -336,10 +341,10 @@ private func writeToyDrafter(
     w(p + "mlp.down_proj.weight", H, inter)
     st.float(p + "self_attn.q_norm.weight", .bf16, [128], mlxNorm(1.1, 0.07))
     st.float(p + "self_attn.k_norm.weight", .bf16, [128], mlxNorm(1.1, 0.07))
-    w(p + "self_attn.q_proj.weight", 4096, H)
-    w(p + "self_attn.k_proj.weight", 1024, H)
-    w(p + "self_attn.v_proj.weight", 1024, H)
-    w(p + "self_attn.o_proj.weight", H, 4096)
+    w(p + "self_attn.q_proj.weight", qh * 128, H)
+    w(p + "self_attn.k_proj.weight", kvh * 128, H)
+    w(p + "self_attn.v_proj.weight", kvh * 128, H)
+    w(p + "self_attn.o_proj.weight", H, qh * 128)
     try st.write(to: dir.appendingPathComponent("model.safetensors"))
     let dflashConfig: [String: Any] = [
         "block_size": 8, "conv_group_size": 16, "conv_kernel_size": 2,
@@ -351,9 +356,9 @@ private func writeToyDrafter(
             "architectures": ["DFlash2DraftModel"], "model_type": "qwen3", "attention_bias": false,
             "dflash_config": dflashConfig.merging(dflash) { _, new in new },
             "eos_token_id": ToySpec.tok(248_044), "head_dim": 128, "hidden_act": "silu", "hidden_size": H,
-            "intermediate_size": inter, "is_causal": false, "layer_types": ["sliding_attention"],
-            "max_position_embeddings": 262144, "max_window_layers": 1, "num_attention_heads": 32,
-            "num_hidden_layers": 1, "num_key_value_heads": 8, "num_target_layers": ToySpec.layers,
+            "intermediate_size": inter, "is_causal": qwen4, "layer_types": ["sliding_attention"],
+            "max_position_embeddings": 262144, "max_window_layers": 1, "num_attention_heads": qh,
+            "num_hidden_layers": 1, "num_key_value_heads": kvh, "num_target_layers": ToySpec.layers,
             "rms_norm_eps": 1e-6,
             "rope_parameters": ["rope_theta": arch == .flash ? 10000 : 10_000_000, "rope_type": "default"]
                 as [String: Any],

@@ -31,9 +31,9 @@ func drafterRing(_ dr: DFlash2Drafter, before end: Int) -> [UInt16] {
     for l in dr.layers {
         let S = l.slots, W = l.window
         let live = Set((max(0, end - W)..<end).map { $0 % W })
-        let kc = l.kc.contents().bindMemory(to: UInt16.self, capacity: 8 * S * D)
-        let vt = l.vt.contents().bindMemory(to: UInt16.self, capacity: 8 * S * D)
-        for h in 0..<8 {
+        let kc = l.kc.contents().bindMemory(to: UInt16.self, capacity: dr.kvHeads * S * D)
+        let vt = l.vt.contents().bindMemory(to: UInt16.self, capacity: dr.kvHeads * S * D)
+        for h in 0..<dr.kvHeads {
             for s in 0..<S where live.contains(s) {
                 for d in 0..<D { out.append(kc[(h * S + s) * D + d]); out.append(vt[(h * D + d) * S + s]) }
             }

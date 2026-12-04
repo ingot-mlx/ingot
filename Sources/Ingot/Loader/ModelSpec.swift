@@ -104,11 +104,15 @@ public enum ModelFamily: String, Sendable, CaseIterable {
                 calibrationName: "qwen4_exp", names: .qwen, calibration: .flashNext,
                 defaultDrafter: "incoai/Qwen3.8-Flash-Next-DFlash2", expertLayout: .ingotRecords, int8Experts: true,
                 attnGated: true, moeRouter: true, sharedExpert: .gated, smallWeightsF32: true)
-        // Qwen4 MoE: no drafter of its own yet; the experts in the MLX switch_mlp layout (ExpertStream packs them).
+        // Qwen4 MoE: RadixArk's DFlash2 of Qwen4-35B-A3B (16/2 heads, causal block, context from the next layer's
+        // mixed input: FlashParts.encodeCapture), only for its hidden size and layers; the experts in the MLX
+        // switch_mlp layout (ExpertStream packs them).
         case .qwen4Moe:
             FamilyTraits(
-                calibrationName: "qwen4_moe", names: .qwen, calibration: .qwen4Moe, expertLayout: .mlxSwitchMLP,
-                attnGated: true, moeRouter: true, sharedExpert: .gated, partialRotary: 0.25)
+                calibrationName: "qwen4_moe", names: .qwen, calibration: .qwen4Moe,
+                defaultDrafter: "RadixArk/Qwen4-35B-A3B-Dflash2", defaultDrafterHidden: 2048, defaultDrafterLayers: 40,
+                expertLayout: .mlxSwitchMLP, attnGated: true, moeRouter: true, sharedExpert: .gated,
+                partialRotary: 0.25)
         case .lfm2:
             FamilyTraits(
                 calibrationName: "lfm2_moe", names: .lfm2, calibration: .lfm2, moeRouter: true, sigmoidRouter: true,

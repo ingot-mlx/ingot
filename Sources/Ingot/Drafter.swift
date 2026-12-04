@@ -16,6 +16,7 @@ struct DAttnParams {
     var dyn: UInt32 = 0
     var block: UInt32 = 8
     var win = UInt32(DFlash2Drafter.window), slots = UInt32(DFlash2Drafter.slots)
+    var causal: UInt32 = 0
 }
 
 public final class DFlash2Drafter {
@@ -69,9 +70,13 @@ public final class DFlash2Drafter {
     public let targetLayers: [Int]
     public let maskToken: UInt32
     public let eps: Float, theta: Float
-    /// Attention shape: head dim and q heads over 8 KV heads; 128 and 32 (Qwen3.6, Gemma 4) or 64 and 64 (gpt-oss's,
-    /// with biases and YaRN), the two instances of the kernels (`DFlash2Drafter.mismatch`).
-    public let headDim: Int, qHeads: Int
+    /// Attention shape: head dim, q heads and KV heads; 128, 32 and 8 (Qwen3.6, Gemma 4), 64, 64 and 8 (gpt-oss's,
+    /// with biases and YaRN) or 128, 16 and 2 (Qwen4-35B-A3B's), the instances of the kernels
+    /// (`DFlash2Drafter.mismatch`).
+    public let headDim: Int, qHeads: Int, kvHeads: Int
+    /// Causal attention inside the block (`is_causal` in the drafter's config: RadixArk's Qwen4-35B-A3B DFlash2);
+    /// otherwise every block row sees the whole block.
+    let causal: Bool
     /// RoPE table (inv_freq per pair + mscale, RopeTable) of a drafter with a scaled RoPE (YaRN); nil: θ on the GPU.
     let ropeTab: MTLBuffer?
     /// Own lm_head for the drafts when the big model's is 8 bits: the same matrix requantized to 4 bits at load
@@ -139,6 +144,8 @@ public final class DFlash2Drafter {
         theta = RopeSpec.theta(cj)
         headDim = (cj["head_dim"] as? NSNumber)?.intValue ?? 128
         qHeads = try int(cj, "num_attention_heads")
+        kvHeads = (cj["num_key_value_heads"] as? NSNumber)?.intValue ?? 8
+        causal = cj["is_causal"] as? Bool ?? false
         let nl = try int(cj, "num_hidden_layers")
         H = try int(cj, "hidden_size")
         inter = try int(cj, "intermediate_size")
@@ -185,7 +192,7 @@ public final class DFlash2Drafter {
         }
         var ls: [Layer] = []
         let wins = Self.layerWindows(config: cj, layers: nl, v1: v1)
-        let ring = 8 * headDim * 2
+        let ring = kvHeads * headDim * 2
         for i in 0..<nl {
             let p = "layers.\(i)."
             let S = Self.slots(window: wins[i])
@@ -230,11 +237,11 @@ public final class DFlash2Drafter {
         fcout = ctx.buffer(length: capRows * H * 4)
         enc = ctx.buffer(length: capRows * H * 2)
         let hd = headDim, qh = qHeads
-        kvout = ctx.buffer(length: capRows * 16 * hd * 4)  // k (8 × head dim) | v (8 × head dim)
+        kvout = ctx.buffer(length: capRows * 2 * kvHeads * hd * 4)  // k (KV heads × head dim) | v (the same)
         let B = block
         x = ctx.buffer(length: B * H * 4); xn = ctx.buffer(length: B * H * 2); a = ctx.buffer(length: B * H * 2)
-        dyn = ctx.buffer(length: B * (4 * H / 16) * 4); qkv = ctx.buffer(length: B * (qh + 16) * hd * 4)
-        q = ctx.buffer(length: qh * B * hd * 2)  // qh / 8 query heads per KV head and row
+        dyn = ctx.buffer(length: B * (4 * H / 16) * 4); qkv = ctx.buffer(length: B * (qh + 2 * kvHeads) * hd * 4)
+        q = ctx.buffer(length: qh * B * hd * 2)  // qh / KV heads query heads per KV head and row
         let ns = ls.map { Self.splits($0) }.max()!
         opart = ctx.buffer(length: ns * qh * B * hd * 4); ml = ctx.buffer(length: ns * qh * B * 8)
         attn = ctx.buffer(length: B * qh * hd * 2); y = ctx.buffer(length: B * H * 4)
@@ -269,7 +276,7 @@ public final class DFlash2Drafter {
         DAttnParams(
             P: UInt32(P), nvalid: UInt32(nvalid), pos0: UInt32(pos0), C: UInt32(Self.chunkKeys),
             nsplit: UInt32(Self.splits(l)), scale: 1 / Float(headDim).squareRoot(), eps: eps, theta: theta,
-            block: UInt32(block), win: UInt32(l.window), slots: UInt32(l.slots))
+            block: UInt32(block), win: UInt32(l.window), slots: UInt32(l.slots), causal: causal ? 1 : 0)
     }
 
     private func norm(
@@ -320,7 +327,7 @@ public final class DFlash2Drafter {
             e.setBuffer(l.qkvBias ?? kvout, offset: l.qkvBias == nil ? 0 : qHeads * headDim * 2, index: 6)
             e.setBuffer(ropeTab ?? kvout, offset: 0, index: 7)
             e.dispatchThreadgroups(
-                MTLSize(width: 16, height: n, depth: 1),
+                MTLSize(width: 2 * kvHeads, height: n, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: headDim, height: 1, depth: 1))
         }
         for (j, l) in layers.enumerated() {
@@ -336,7 +343,7 @@ public final class DFlash2Drafter {
     }
 
     /// Suffix of the attention kernels of this drafter's head (yy_model.metal `DATTN_INST`).
-    var kernelSuffix: String { headDim == 64 ? "_h64" : "" }
+    var kernelSuffix: String { headDim == 64 ? "_h64" : kvHeads == 2 ? "_kv2" : "" }
 
     /// Whole (bit-exact) copy of a ring buffer.
     private func copyRing(_ e: MTLComputeCommandEncoder, _ src: MTLBuffer, _ dst: MTLBuffer) throws {
@@ -384,7 +391,7 @@ public final class DFlash2Drafter {
             }
         }
         let st = state ?? dtok
-        let B = block, tgHD = MTLSize(width: headDim, height: 1, depth: 1), G = qHeads / 8
+        let B = block, tgHD = MTLSize(width: headDim, height: 1, depth: 1), G = qHeads / kvHeads
         try S("embed") { e in
             try embed.encodeEmbed(ctx, e, tok: dtok, outF: x, rows: B)
             if embedScale != 1 {
@@ -413,18 +420,19 @@ public final class DFlash2Drafter {
                 e.setBuffer(st, offset: 0, index: 7)
                 e.setBuffer(l.qkvBias ?? qkv, offset: 0, index: 8)
                 e.setBuffer(ropeTab ?? qkv, offset: 0, index: 9)
-                e.dispatchThreadgroups(MTLSize(width: qHeads + 16, height: B, depth: 1), threadsPerThreadgroup: tgHD)
+                e.dispatchThreadgroups(
+                    MTLSize(width: qHeads + 2 * kvHeads, height: B, depth: 1), threadsPerThreadgroup: tgHD)
                 e.setComputePipelineState(try ctx.pipeline("dattn_nax" + kernelSuffix))
                 for (i, b) in [q, l.kc, l.vt, opart, ml].enumerated() { e.setBuffer(b, offset: 0, index: i) }
                 e.setBytes(&p, length: MemoryLayout<DAttnParams>.size, index: 5)
                 e.setBuffer(st, offset: 0, index: 6)
                 // 16 query rows (G heads × 16 / G block rows) per threadgroup.
                 e.dispatchThreadgroups(
-                    MTLSize(width: Int(p.nsplit), height: G * B / 16, depth: 8), threadsPerThreadgroup: tgHD)
+                    MTLSize(width: Int(p.nsplit), height: G * B / 16, depth: kvHeads), threadsPerThreadgroup: tgHD)
                 e.setComputePipelineState(try ctx.pipeline("dattn_reduce" + kernelSuffix))
                 for (i, b) in [opart, ml, attn].enumerated() { e.setBuffer(b, offset: 0, index: i) }
                 e.setBytes(&p, length: MemoryLayout<DAttnParams>.size, index: 3)
-                e.dispatchThreadgroups(MTLSize(width: G * B, height: 8, depth: 1), threadsPerThreadgroup: tgHD)
+                e.dispatchThreadgroups(MTLSize(width: G * B, height: kvHeads, depth: 1), threadsPerThreadgroup: tgHD)
             }
             if v1 {
                 try S("o") { e in

@@ -23,6 +23,10 @@ text must not depend on whether a drafter was used or on how many rows a round v
   bit, also without a drafter.
 - The same verification serves the other proposal sources: copies from the context (`CopySpec.swift`), the main
   speculation of families without a drafter, and a draft tree on dense models in greedy (`TreeVerify.swift`).
+- A drafter's context is what each family's drafter was trained on: the residual stream after each target layer, the
+  mean of the 4 hyper-connection streams for Flash-Next's, and for Qwen4 MoE's (RadixArk's Qwen4-35B-A3B DFlash2,
+  16/2 heads, causal block) the input the next layer's attention mixes from the streams, which accepts 13-38 % more
+  tokens per round than the mean on that model.
 - A family's default drafter is only used if it matches the model (hidden size, target layers, heads);
   `--drafter none` works everywhere. Gemma 4's (z-lab's DFlash v1 for the 26B-A4B) is the default only for that
   model's hidden size, and gpt-oss's (z-lab's DFlash v1 for the 20b) only for the 20b's hidden size and layer count;

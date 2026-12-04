@@ -121,6 +121,8 @@ public final class FlashParts {
     let sgl: MTLBuffer
     /// xh in permuted int8 and its scales per group of 64 (created in the first chunk that uses it).
     var xq8: (q: MTLBuffer, s: MTLBuffer)?
+    /// The drafter's context is the next layer's attention input, not the stream mean (Qwen4 MoE; `encodeCapture`).
+    let tapsNextInput: Bool
 
     init(
         ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, chunkRows: Int, layers nl: Int,
@@ -130,6 +132,7 @@ public final class FlashParts {
         // Our Flash-Next format (norms stored as w, fp32 small weights, 8-bit HC and router), or Qwen4 MoE's MLX form
         // (norms already 1 + w in bf16, 4-bit HC, bf16 router, 4-bit indexer and n-gram tables in the safetensors).
         let mlx = cfg.family == .qwen4Moe
+        tapsNextInput = mlx
         fmt = mlx ? try FlashNextFormat(mlx: cfg, store: store) : try FlashNextFormat(cfg)
         hidden = cfg.hiddenSize
         eps = Float(cfg.rmsNormEps)
@@ -747,11 +750,19 @@ extension FlashParts {
             MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
     }
 
-    /// Drafter capture: mean of the 4 streams of `rows` rows in half, columns of layer `slot` of `caps`.
-    func encodeCapture(_ e: MTLComputeCommandEncoder, caps: MTLBuffer, width: Int, slot j: Int, rows: Int) throws {
+    /// Drafter capture after layer `layer` (`rows` rows) into slot `slot` of `caps`, in half: the mean of the 4 streams
+    /// (Flash-Next's DFlash2) or, `tapsNextInput` (Qwen4 MoE's), the next layer's HC read into `xh`, recomputed here:
+    /// on Qwen4-35B-A3B +13–38 % tokens per round over the mean, and far fewer one layer earlier or later.
+    func encodeCapture(
+        _ e: MTLComputeCommandEncoder, caps: MTLBuffer, width: Int, slot j: Int, rows: Int, layer: Int
+    ) throws {
         var p = SIMD2<UInt32>(UInt32(rows), UInt32(width))
-        e.setComputePipelineState(try ctx.pipeline("fn_stream_mean"))
-        e.setBuffer(S, offset: 0, index: 0)
+        if tapsNextInput {
+            precondition(layer + 1 < parts.count, "drafter target layer \(layer): no next layer to tap")
+            _ = try hcMix(e, parts[layer + 1].hcA, rows: rows, padded: rows > 16 ? rows : nil)
+        }
+        e.setComputePipelineState(try ctx.pipeline(tapsNextInput ? "fn_cap_rows" : "fn_stream_mean"))
+        e.setBuffer(tapsNextInput ? xh : S, offset: 0, index: 0)
         e.setBuffer(caps, offset: j * hidden * 2, index: 1)
         e.setBytes(&p, length: 8, index: 2)
         e.dispatchThreads(

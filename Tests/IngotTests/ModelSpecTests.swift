@@ -90,14 +90,14 @@ import Testing
         #expect(f.shape.hcS == 4 && f.shape.pleH == 16 && f.shape.pleHPN == 8 && f.shape.pleDim == 2560)
         #expect(f.defaultDrafter == "incoai/Qwen3.8-Flash-Next-DFlash2")
 
-        // Qwen4 MoE: Flash-Next's architecture at hidden 2048 with bf16 small weights, the MLX expert layout, no drafter
-        // and the MLX PLE rows in groups of 64.
+        // Qwen4 MoE: Flash-Next's architecture at hidden 2048 with bf16 small weights, the MLX expert layout, RadixArk's
+        // DFlash2 as its drafter and the MLX PLE rows in groups of 64.
         let q4 = try ModelSpec(Self.qwen4())
         #expect(q4.family == .qwen4Moe && q4.family.hyperConnected && q4.expertLayout == .mlxSwitchMLP)
         #expect(q4.router?.experts == 256 && q4.router?.topK == 8 && q4.rope == RopeSpec(theta: 1e7, rotaryDims: 64))
         #expect(!q4.shape.normF32 && q4.shape.gdnSigmoid && q4.shape.moeE == 256 && q4.shape.moeK == 8)
         #expect(q4.shape.hcS == 4 && q4.shape.pleH == 16 && q4.shape.pleDim == 2048 && q4.shape.pleG == 64)
-        #expect(!q4.hasDrafter && q4.defaultDrafter == nil && !q4.int8Experts)
+        #expect(q4.hasDrafter && q4.defaultDrafter == "RadixArk/Qwen4-35B-A3B-Dflash2" && !q4.int8Experts)
 
         let l = try ModelSpec(Self.lfm2())
         #expect(l.family == .lfm2 && !l.hasDrafter && l.defaultDrafter == nil && l.expertLayout == .unsupported)

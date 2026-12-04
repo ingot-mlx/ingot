@@ -239,11 +239,13 @@ lane_flash() {
 # toy-qwen4-moe: Qwen4 MoE (qwen4_moe) in its MLX form from Qwen4-35B-A3B's config (mlx-community's 4bit-text): Flash-Next's
 # hyper-connections, n-gram PLE and QSA through FlashParts with the MLX weights: 4-bit experts packed per slot by
 # ExpertStream, the n-gram table rows read from the 16 safetensors tables by FlashPLERows, 4-bit HC widened to 8 bits,
-# the bf16 router with its 4-bit shared expert gate and the 4-bit indexer. No drafter (gen compares the normal decode
-# with the chained one). In gen, an expert cache of 0.3 GB (~180 of its 1024 experts of 432 KiB, so decode misses and
-# the 4K prefill goes through the ring) and in all, a 1 MB PLE row cache (misses every round); its golden is the one
-# with every expert in memory, bit for bit. Replies of 8-128 tokens reach the rewind cases "N without extra round"
-# (copy rounds) and N+1. The six steps; rowscheck and the fidelity in the fid lane.
+# the bf16 router with its 4-bit shared expert gate and the 4-bit indexer. Its drafter has the shape of RadixArk's
+# Qwen4-35B-A3B DFlash2 (16/2 heads: the `_kv2` drafter kernels; causal block; context from the input of the layer
+# after each target layer), so gen compares the normal decode with the speculative one. In gen, an expert cache of
+# 0.3 GB (~180 of its 1024 experts of 432 KiB, so decode misses and the 4K prefill goes through the ring) and in all, a
+# 1 MB PLE row cache (misses every round); its golden is the one with every expert in memory, bit for bit. Replies of
+# 8-128 tokens reach the rewind cases "N without extra round" (copy rounds) and N+1. The six steps; rowscheck (drafter
+# form, and without it in toy_rows_nodrafter) and the fidelity in the fid lane.
 toy_qwen4() {
     TOY_REUSE_N=8-128 TOY_COVER="N without extra round,N+1" toy qwen4 toy-qwen4-moe "--expert-cache-gb 0.3" \
         --ple-cache-mb 1
@@ -298,8 +300,8 @@ toy_glm() {
 # the rows). The toys with a drafter take rowscheck's drafter form only with the real models (scripts/ci/real.sh),
 # except toy-muse (the one toy whose drafter runs over a ring KV; 48 cases: trimmed verification of k = 1…8 rows
 # against the full round; it checks k ≤ 8 although Muse's block is 16) and toy-gptoss (its head-64 drafter with
-# biases and YaRN over the SWA ring of 128; 48 cases; its drafter-less form is in toy_rows_nodrafter). ~3-4 s each
-# alone.
+# biases and YaRN over the SWA ring of 128; 48 cases; its drafter-less form is in toy_rows_nodrafter) and
+# toy-qwen4-moe (its 16/2-head drafter over Flash-Next's verification; the same). ~3-4 s each alone.
 # Negative control: --perturb sends the rounds through the prefill (another summation order), so it has to fail;
 # with toy-granite, attention only (no recurrent state to perturb: it is the route that changes).
 toy_rows() {
@@ -312,12 +314,14 @@ toy_rows() {
 }
 # The same drafter-less rowscheck, with --drafter none, for the families whose other models run without a drafter:
 # toy-gptoss (gpt-oss other than the 20b, or the 20b with --drafter none),
+# toy-qwen4-moe (Qwen4 MoE served with --drafter none),
 # toy-gemma4 (Gemma 4 E2B, E4B and 31B), toy-qwen38-dense and toy-qwen36-moe (the small Qwen3.5 models, whose Qwen3.6
 # drafter is discarded, and the 27B or the MoE served without one: the copy rounds of decodeSpec). ~3-7 s each alone (gemma4's window of
 # 300 < 512 takes it over the ring). In the flash lane, to keep the fid lane from being the longest.
 toy_rows_nodrafter() {
     run toy-rowscheck-gptoss-nodrafter "$DEV" rowscheck --model "$TOYDIR/toy-gptoss" --prompts 512 --drafter none
     run toy-rowscheck-gemma4 "$DEV" rowscheck --model "$TOYDIR/toy-gemma4" --prompts 512 --drafter none
+    run toy-rowscheck-qwen4-nodrafter "$DEV" rowscheck --model "$TOYDIR/toy-qwen4-moe" --prompts 512 --drafter none
     run toy-rowscheck-qwen38-dense "$DEV" rowscheck --model "$TOYDIR/toy-qwen38-dense" --prompts 512 --drafter none
     run toy-rowscheck-qwen36-moe "$DEV" rowscheck --model "$TOYDIR/toy-qwen36-moe" --prompts 512 --drafter none
 }

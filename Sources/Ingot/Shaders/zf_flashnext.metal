@@ -142,6 +142,15 @@ struct FnHCParams { uint rows; uint R; uint ldd; uint inject; };
     x[size_t(r) * FN_W + c] += br[size_t(r) * FN_D + c % FN_D] * inj[r * FN_S + c / FN_D];
 }
 
+// Drafter capture of Qwen4 MoE: the next layer's mixed attention input (xh half [rows, D]) in the columns of its layer
+// (stride ldo).
+[[kernel]] void fn_cap_rows(const device half* x [[buffer(0)]], device half* o [[buffer(1)]],
+                            constant uint2& p [[buffer(2)]], uint gid [[thread_position_in_grid]]) {
+    const uint r = gid / FN_D, d = gid % FN_D;
+    if (r >= p.x) return;
+    o[size_t(r) * p.y + d] = x[size_t(r) * FN_D + d];
+}
+
 // Drafter capture: mean of the 4 streams in half, in the columns of its layer (stride ldo).
 [[kernel]] void fn_stream_mean(const device float* x [[buffer(0)]],
                                device half*        o [[buffer(1)]],
