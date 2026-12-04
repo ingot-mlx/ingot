@@ -74,7 +74,7 @@ extension ExpertStream {
             ownerOf[Int(s)] = -1
         }
         arc.c -= 1
-        for (i, b) in pieceBytes.enumerated() { memset(arenas[i].contents() + Int(s) * b, 0, b) }
+        for (i, b) in pieceBytes.enumerated() { memset(pieceDst(i, slot: Int(s)), 0, b) }
         return s
     }
 

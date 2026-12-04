@@ -15,7 +15,8 @@ import Metal
 //   prefill by groups with the experts fetched ahead, and residents-before-waiting in the rounds.
 
 /// Hyper-connection before a block: 1 + w of its norm (fp32 [4·D]), down|inject [320 (+4), 4·D] and up [4·D, 320]
-/// (8 bits g64; BF16 as the exactness reference).
+/// (8 bits g64; BF16 as the exactness reference). Qwen4 MoE's 4-bit ones are widened to 8 bits at load (the same
+/// weights: DenseQ.widened8).
 public struct FlashHyperConn {
     public let norm: MTLBuffer
     public let down: MTLBuffer?, up: MTLBuffer?
@@ -72,7 +73,10 @@ public final class FlashParts {
     public struct LayerParts {
         public let hcA: FlashHyperConn, hcF: FlashHyperConn
         /// 8-bit router with the shared expert gate in row E (padded to 576 rows); shared gate|up and down.
+        /// Qwen4 MoE: the bf16 router (E rows, padded to `routerN`) and its shared expert gate on its own (`sGate`, 4
+        /// bits widened to 8, padded to 64 rows), whose logit goes to column E (fn_put_col).
         public let router: DenseQ, sGU: DenseQ, sDown: DenseQ
+        public var sGate: DenseQ?
     }
     /// Low rank of the hyper-connections (hc_lowrank).
     public let R: Int
@@ -113,6 +117,8 @@ public final class FlashParts {
     let logitsR, inds, wts, sgate, offsets, sorted, pos, tiles, args, hE, yE, gu, hs, sh: MTLBuffer
     let tilesR, tilesM, argsR, argsM: MTLBuffer
     let pidx, pslot, pemb, kf, vf, gated, normd: MTLBuffer
+    /// Qwen4 MoE: the shared expert gate's logits [rows, 64] before they go to column E of `logitsR`.
+    let sgl: MTLBuffer
     /// xh in permuted int8 and its scales per group of 64 (created in the first chunk that uses it).
     var xq8: (q: MTLBuffer, s: MTLBuffer)?
 
@@ -121,7 +127,10 @@ public final class FlashParts {
         pleCacheBytes: Int, maxCtx: Int, pool: KVPool? = nil
     ) throws {
         self.ctx = ctx
-        fmt = try FlashNextFormat(cfg)
+        // Our Flash-Next format (norms stored as w, fp32 small weights, 8-bit HC and router), or Qwen4 MoE's MLX form
+        // (norms already 1 + w in bf16, 4-bit HC, bf16 router, 4-bit indexer and n-gram tables in the safetensors).
+        let mlx = cfg.family == .qwen4Moe
+        fmt = mlx ? try FlashNextFormat(mlx: cfg, store: store) : try FlashNextFormat(cfg)
         hidden = cfg.hiddenSize
         eps = Float(cfg.rmsNormEps)
         theta = try cfg.requiredSpec.rope.theta
@@ -144,7 +153,10 @@ public final class FlashParts {
             guard t.dtype == .f32 else { throw SafetensorsError.format("\(n): se esperaba fp32") }
             return store.array(t, as: Float.self)
         }
-        func onePlus(_ n: String) throws -> MTLBuffer { try onePlusF32Tensor(ctx, store, n) }
+        // A norm weight in fp32 as the kernels take it: 1 + w of ours, or the MLX form's folded one as is.
+        func onePlus(_ n: String) throws -> MTLBuffer {
+            mlx ? try floatTensor(store, n, d) : try onePlusF32Tensor(ctx, store, n)
+        }
         func bf16(_ names: [String], rows: Int, cols: Int) throws -> MTLBuffer {
             let buf = d.makeBuffer(length: rows * cols * 2, options: .storageModeShared)!
             var off = 0
@@ -160,6 +172,11 @@ public final class FlashParts {
             return buf
         }
         func hc(_ pre: String, inject: Bool) throws -> FlashHyperConn {
+            if mlx {
+                return try Self.mlxHyperConn(
+                    store: store, config: cfg, prefix: pre, inject: inject, norm: try onePlus(pre + "hc_norm.weight"),
+                    lowRank: R, streams: dims.hcS, device: d)
+            }
             let down = [pre + "input_mix_weight_down"] + (inject ? [pre + "block_inject_weight"] : [])
             if store.tensors[pre + "input_mix_weight_down.scales"] != nil {
                 let dq = try DenseQ(store: store, config: cfg, paths: down, device: d, padTo: 64)
@@ -184,11 +201,21 @@ public final class FlashParts {
         for i in 0..<nl {
             let pre = try store.layerPrefix(i)
             let m = pre + "mlp."
-            let router = try DenseQ(
-                store: store, config: cfg, paths: [m + "gate", m + "shared_expert_gate"], device: d, padTo: 64)
-            guard router.N == routerN, router.bits == 8 else { throw SafetensorsError.format("Flash-Next router") }
+            let router =
+                mlx
+                ? try DenseQ(bf16Rows: store, name: m + "gate.weight", padTo: routerN, device: d)
+                : try DenseQ(
+                    store: store, config: cfg, paths: [m + "gate", m + "shared_expert_gate"], device: d, padTo: 64)
+            guard router.N == routerN, router.bits == (mlx ? 16 : 8) else {
+                throw SafetensorsError.format("Flash-Next router")
+            }
+            let sGate =
+                mlx
+                ? try DenseQ(store: store, config: cfg, paths: [m + "shared_expert_gate"], device: d, padTo: 64)
+                    .widened8(device: d) : nil
             if cfg.layerTypes[i] == "full_attention" {
-                qs[i] = try FlashQSA(ctx: ctx, store: store, prefix: pre, layer: i, maxCtx: maxCtx, pool: pool)
+                qs[i] = try FlashQSA(
+                    ctx: ctx, store: store, config: cfg, prefix: pre, layer: i, maxCtx: maxCtx, pool: pool, mlx: mlx)
             }
             if i == fmt.pleLayer {
                 let p = pre + "ple."
@@ -196,7 +223,9 @@ public final class FlashParts {
                     keyProj: try DenseQ(store: store, config: cfg, paths: [p + "key_proj"], device: d),
                     valueProj: try DenseQ(store: store, config: cfg, paths: [p + "value_proj"], device: d),
                     wk: try onePlus(p + "norm_key.weight"), wq: try onePlus(p + "norm_query.weight"),
-                    wc: try onePlus(p + "norm_conv.weight"), conv: ctx.buffer(try f32(p + "conv1d.weight")),
+                    wc: try onePlus(p + "norm_conv.weight"),
+                    conv: mlx
+                        ? try floatTensor(store, p + "conv1d.weight", d) : ctx.buffer(try f32(p + "conv1d.weight")),
                     hist: [
                         ctx.buffer(length: (FlashPLE.window + HybridModel.decodeRows) * W * 4),
                         ctx.buffer(length: (FlashPLE.window + HybridModel.decodeRows) * W * 4),
@@ -209,7 +238,8 @@ public final class FlashParts {
                     sGU: try DenseQ(
                         store: store, config: cfg, paths: [m + "shared_expert.gate_proj", m + "shared_expert.up_proj"],
                         device: d),
-                    sDown: try DenseQ(store: store, config: cfg, paths: [m + "shared_expert.down_proj"], device: d)))
+                    sDown: try DenseQ(store: store, config: cfg, paths: [m + "shared_expert.down_proj"], device: d),
+                    sGate: sGate))
         }
         parts = ps
         qsa = qs
@@ -218,7 +248,10 @@ public final class FlashParts {
         ple = pl
         for h in ple.hist { memset(h.contents(), 0, h.length) }
         finalHC = try hc(root + "hyper_connection_mixer.", inject: false)
-        pleRows = try FlashPLERows(directory: store.directory, fmt: fmt, bytes: pleCacheBytes)
+        pleRows =
+            mlx
+            ? try FlashPLERows(store: store, fmt: fmt, bytes: pleCacheBytes)
+            : try FlashPLERows(directory: store.directory, fmt: fmt, bytes: pleCacheBytes)
         let Pp = Cmax * K
         func b(_ n: Int) -> MTLBuffer { ctx.buffer(length: n) }
         S = b(Cmax * W * 4)
@@ -237,6 +270,7 @@ public final class FlashParts {
         pslot = ctx.buffer((0..<(Cmax * pleH)).map { UInt32($0) })
         pemb = b(Cmax * pleDim * 2); kf = b(Cmax * W * 4); vf = b(Cmax * hidden * 4); gated = b(Cmax * W * 4)
         normd = b(Cmax * W * 4)
+        sgl = b(Cmax * 64 * 4)
         qsaNBMax = (maxCtx + HybridModel.decodeRows) / 4 + 2
         qsaQK = b(Cmax * 640 * 4); qsaQ = b(Cmax * 4 * 128 * 4); qsaRK = b(Cmax * 128 * 4)
         qsaS = b(max(16 * qsaNBMax * 4, 64_000_000))
@@ -262,7 +296,9 @@ public final class FlashParts {
     }
 
     public var weightBytes: Int {
-        parts.reduce(0) { $0 + $1.hcA.bytes + $1.hcF.bytes + $1.router.bytes + $1.sGU.bytes + $1.sDown.bytes }
+        parts.reduce(0) {
+            $0 + $1.hcA.bytes + $1.hcF.bytes + $1.router.bytes + $1.sGU.bytes + $1.sDown.bytes + ($1.sGate?.bytes ?? 0)
+        }
             + finalHC.bytes + ple.weightBytes + qsa.values.reduce(0) { $0 + $1.weightBytes }
     }
 
@@ -294,6 +330,16 @@ public final class FlashParts {
             try vq.encode(e, x: x, m, y: y, rows: rows)
         } else if m.bits == 4 {
             try m.encodeQmmF32(ctx, e, x: x, y: y, rows: rows)
+        } else if m.bits == 16 {
+            // The bf16 router of Qwen4 MoE (MoEPrefill's kernel).
+            precondition(m.N % 64 == 0 && rows % 64 == 0)
+            var qp = QmmParams(M: rows, N: m.N, K: m.K)
+            e.setComputePipelineState(try ctx.pipeline("qmm_t_nax_f32_bf16"))
+            for (i, bf) in [x, m.w, m.s, m.b, y].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
+            e.setBytes(&qp, length: MemoryLayout<QmmParams>.size, index: 5)
+            e.dispatchThreadgroups(
+                MTLSize(width: m.N / 64, height: rows / 64, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         } else {
             precondition(m.bits == 8 && m.N % 64 == 0 && rows % 64 == 0)
             var qp = QmmParams(M: rows, N: m.N, K: m.K)
@@ -576,7 +622,7 @@ extension FlashParts {
         _ e: MTLComputeCommandEncoder, _ l: LayerParts, rows T: Int, padded M: Int, prefill: Bool,
         rowState: MTLBuffer? = nil
     ) throws {
-        try mm(e, l.router, x: xh, y: logitsR, rows: prefill ? M : T, prefill: prefill)
+        try encodeRouter(e, l, rows: T, padded: M, prefill: prefill)
         try encodeRouteGroup(e, rows: T, prefill: prefill, rowState: rowState)
         try mm(e, l.sGU, x: xh, y: gu, rows: prefill ? M : T, prefill: prefill)
         try threads(e, "fn_swiglu", T * I, [(gu, 0), (hs, 0)], [UInt32(T), UInt32(I)])
@@ -631,6 +677,10 @@ extension FlashParts {
         _ e: MTLComputeCommandEncoder, arena: MTLBuffer, smap: MTLBuffer, smapOff: Int, tiles tl: MTLBuffer,
         args ar: MTLBuffer, rows T: Int, nax: Int = 0, i8: Bool = false
     ) throws {
+        if fmt.kind == .mlx {
+            try encodeExpertsQ4(e, arena: arena, smap: smap, smapOff: smapOff, tiles: tl, args: ar, rows: T, nax: nax)
+            return
+        }
         if nax > 0 && i8 {
             try encodeExpertsI8(e, arena: arena, smap: smap, smapOff: smapOff, tiles: tl, args: ar, rows: T, nax: nax)
             return

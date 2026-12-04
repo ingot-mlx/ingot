@@ -67,7 +67,7 @@ extension ExpertStream {
             while b < tk.p1 {
                 let j = b / len, within = b % len
                 let n = min(len - within, tk.p1 - b)
-                (arenas[i].contents() + list[run.lowerBound + j].slot * len + within).copyMemory(
+                (pieceDst(i, slot: list[run.lowerBound + j].slot) + within).copyMemory(
                     from: buf + (off - a0) + (b - tk.p0), byteCount: n)
                 b += n
             }
@@ -113,7 +113,7 @@ extension ExpertStream {
             done += r
         }
         precondition(done >= off + len - a0, "SSD expert streaming: short SSD read")
-        (arenas[i].contents() + s * len).copyMemory(from: buf + (off - a0), byteCount: len)
+        pieceDst(i, slot: s).copyMemory(from: buf + (off - a0), byteCount: len)
         stagingLock.lock()
         stagingFree.append(si)
         stagingLock.unlock()

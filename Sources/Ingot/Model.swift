@@ -193,13 +193,14 @@ public final class HybridModel {
         let fullCtx = try sp.fullShape.map { try MetalContext(sharing: ctx, dims: $0) }
         self.fullCtx = fullCtx
         var firstFull: AttentionLayer?
-        let flash = sp.family == .flashNext
+        let flash = sp.family.hyperConnected
         // LFM2 has no GDN; only LFM2 has short convolution. Nemotron-H's Mamba2 layers are GDN layers (Kind.mamba2),
         // without the chunked prefill.
         let hasDelta = cfg.layerTypes.contains("linear_attention"), hasConv = cfg.layerTypes.contains("conv")
         // KV that grows on demand (Flash-Next; options.kvGrow): the KV and the QSA keys are reserved for one
         // span and reallocated when growing (KVPool).
-        let kvp = flash && options.kvGrow ? KVPool(ctx: ctx, maxPositions: maxCtx, allowance: options.kvAllowance) : nil
+        // Qwen4 MoE reserves its KV like the other MLX models (the plan counts it whole: ModelFootprint).
+        let kvp = Self.kvPool(ctx, sp, options, maxCtx: maxCtx)
         kvPool = kvp
         // Flash-Next: experts always from the SSD (34 GB); without --expert-cache-gb, an 8 GB cache.
         let fparts =
@@ -391,6 +392,9 @@ public final class HybridModel {
         ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, options: EngineOptions,
         flash fparts: FlashParts?
     ) throws -> ExpertStream? {
+        if let fp = fparts, fp.fmt.kind == .mlx {
+            return try ExpertStream.qwen4(ctx: ctx, store: store, config: cfg, parts: fp, options: options)
+        }
         return try (fparts != nil ? (options.expertCacheBytes ?? 8_000_000_000) : options.expertCacheBytes).map {
             if let fp = fparts {
                 return try ExpertStream(
@@ -410,6 +414,11 @@ public final class HybridModel {
         }
     }
 
+    /// The on-demand KV of Flash-Next in our format with `options.kvGrow` (nil otherwise).
+    static func kvPool(_ ctx: MetalContext, _ sp: ModelSpec, _ o: EngineOptions, maxCtx: Int) -> KVPool? {
+        sp.family == .flashNext && o.kvGrow ? KVPool(ctx: ctx, maxPositions: maxCtx, allowance: o.kvAllowance) : nil
+    }
+
     /// Flash-Next attention layer: no layer norms (the hyper-connections), q and k norms as 1 + w (fp32).
     private static func flashAttention(
         ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, layer i: Int, maxCtx: Int,
@@ -418,7 +427,11 @@ public final class HybridModel {
         let sp = try cfg.requiredSpec
         let rope = sp.ropes[i] ?? sp.rope
         let a = try store.layerPrefix(i) + "self_attn."
-        func onePlus(_ n: String) throws -> MTLBuffer { try onePlusF32Tensor(ctx, store, n) }
+        // Ours store w (1 + w in fp32); Qwen4 MoE's MLX form, the folded bf16 (LAB_NWT bfloat).
+        func onePlus(_ n: String) throws -> MTLBuffer {
+            sp.family == .qwen4Moe
+                ? try plainNormTensor(store, n, ctx.device, f32: false) : try onePlusF32Tensor(ctx, store, n)
+        }
         let at = try AttentionLayer(
             ctx: ctx, layer: i, maxCtx: maxCtx,
             proj: try DenseQ(

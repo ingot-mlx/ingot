@@ -29,9 +29,13 @@ def main():
     ap.add_argument(
         "--out", default="gen-qwen36", help="subdirectory of out/ for the result (gen is ingot-dev gen's output)"
     )
+    ap.add_argument("--f32", action="store_true",
+                    help="fp32 activations (precision reference, as logits_ref.py --f32): writes <prompt>_mlx_f32.json")
     a = ap.parse_args()
     ids = json.load(open(os.path.join(HERE, "out", a.pdir, f"{a.prompt}.json")))["ids"]
     model, tok = load(resolve(a.model))
+    if a.f32:
+        model.set_dtype(mx.float32)
     # EOS from generation_config.json or, if missing (mlx-community Qwen3-30B-A3B), from config.json.
     gc = os.path.join(resolve(a.model), "generation_config.json")
     eos = json.load(open(gc if os.path.exists(gc) else os.path.join(resolve(a.model), "config.json"))).get(
@@ -58,7 +62,7 @@ def main():
         last = logits[0, -1].astype(mx.float32)
     t2 = time.time()
     os.makedirs(os.path.join(HERE, "out", a.out), exist_ok=True)
-    with open(os.path.join(HERE, "out", a.out, f"{a.prompt}_mlx.json"), "w") as f:
+    with open(os.path.join(HERE, "out", a.out, f"{a.prompt}_mlx{'_f32' if a.f32 else ''}.json"), "w") as f:
         json.dump({"prompt": a.prompt, "ids": out, "margins": margins}, f)
     print(f"prefill {len(ids)} tokens {t1 - t0:.2f} s; {len(out)} tokens {t2 - t1:.2f} s")
     print(repr(tok.decode(out)))

@@ -104,6 +104,15 @@ cd ref && uv venv -p 3.13 .venv && uv pip install -p .venv/bin/python mlx mlx-lm
 .venv/bin/python gen_ref.py --prompt 512 --n 200                    # mlx-lm's greedy, to compare against
 ```
 
+Qwen4 MoE (`qwen4_moe`) has no released mlx-lm yet: its references (toy-qwen4-moe's fidelity in `--toy`, the real
+model's greedy) run from a second venv with mlx-lm at PR #2140 through `ref/qwen4_ref.py` (`CI_REF_PY_QWEN4`):
+
+```sh
+cd ref && uv venv -p 3.13 .venv-qwen4 && uv pip install -p .venv-qwen4/bin/python mlx numpy pillow \
+    "mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@7b35ab57159442082a64f0a8282ea61b4940cd17"
+.venv-qwen4/bin/python qwen4_ref.py gen_ref.py --model <dir> --pdir prompts-qwen4 --out gen-qwen4 --prompt 512
+```
+
 The scripts, in `ref/`:
 
 - `prompts.py`: tokenized prompts (`chat`, `512`, `4K`, `16K`, `32K`) with a model's chat template into
@@ -115,7 +124,7 @@ The scripts, in `ref/`:
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the
   toy models, and the time to the first token of a second turn with `ingot serve` running.
 - Per-family references for pieces mlx-lm does not cover the same way (`lfm3_ref.py`, `yarn_ref.py`, `mxfp4_ref.py`,
-  `flashnext/harness.py`, …).
+  `flashnext/harness.py`, `qwen4_ref.py`: mlx-lm main's qwen4 with the n-gram tables read by rows from the file, …).
 
 ## ingot-dev gen
 

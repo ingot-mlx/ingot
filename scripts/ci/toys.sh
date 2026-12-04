@@ -107,8 +107,8 @@ negative() {
 #    the negative control and toy-lfm3's reuse;
 #  - dense: toy-qwen38-dense, toy-gemma4 with its ring cuts, toy-muse's ring cuts and batchcheck --serve,
 #    batchcheck --serve on the MoE and toy-lfm3's prefixcache;
-#  - flash: toy-shapes, toy-flashnext, the drafter-less rowscheck of the toys that run without one, and toy-lfm3's gen
-#    and splitcheck;
+#  - flash: toy-shapes, toy-flashnext, toy-qwen4-moe, the drafter-less rowscheck of the toys that run without one, and
+#    toy-lfm3's gen and splitcheck;
 #  - fid: toy-glm, toy-nemotron, toy_rows and the fidelity against mlx-lm (scripts/ci/fidelity.sh: KL, not speed;
 #    when its references are recomputed, ~40 s more, it is the longest).
 # The test lane is not evened out with more toys: its swift test adds the KernelCase* suites in half of the
@@ -232,8 +232,21 @@ lane_flash() {
     toy_shapes
     # Toy corpus: no reply of 32-128 tokens ends in the rewind N case, 8-31 does
     TOY_REUSE_N=8-128 toy flash toy-flashnext "--expert-cache-gb 0.3" --ple-cache-mb 1
+    toy_qwen4
     toy_rows_nodrafter
     toy_lfm3
+}
+# toy-qwen4-moe: Qwen4 MoE (qwen4_moe) in its MLX form from Qwen4-35B-A3B's config (mlx-community's 4bit-text): Flash-Next's
+# hyper-connections, n-gram PLE and QSA through FlashParts with the MLX weights: 4-bit experts packed per slot by
+# ExpertStream, the n-gram table rows read from the 16 safetensors tables by FlashPLERows, 4-bit HC widened to 8 bits,
+# the bf16 router with its 4-bit shared expert gate and the 4-bit indexer. No drafter (gen compares the normal decode
+# with the chained one). In gen, an expert cache of 0.3 GB (~180 of its 1024 experts of 432 KiB, so decode misses and
+# the 4K prefill goes through the ring) and in all, a 1 MB PLE row cache (misses every round); its golden is the one
+# with every expert in memory, bit for bit. Replies of 8-128 tokens reach the rewind cases "N without extra round"
+# (copy rounds) and N+1. The six steps; rowscheck and the fidelity in the fid lane.
+toy_qwen4() {
+    TOY_REUSE_N=8-128 TOY_COVER="N without extra round,N+1" toy qwen4 toy-qwen4-moe "--expert-cache-gb 0.3" \
+        --ple-cache-mb 1
 }
 # toy-lfm3: lfm3 from LFM3-1.7B's config with only the cuts: the real layers 1-4 (conv, full, conv, sliding), the 7-tap
 # short convolution (LAB_SC_L 7: the generic conv kernels; toy-lfm2 keeps the 3-tap ones, which stay apart under #if
@@ -291,7 +304,7 @@ toy_glm() {
 # with toy-granite, attention only (no recurrent state to perturb: it is the route that changes).
 toy_rows() {
     local t
-    for t in lfm2 lfm3 granite gptoss nemotron glm; do
+    for t in lfm2 lfm3 granite gptoss nemotron glm qwen4-moe; do
         run "toy-rowscheck-$t" "$DEV" rowscheck --model "$TOYDIR/toy-$t" --prompts 512
     done
     run toy-rowscheck-muse "$DEV" rowscheck --model "$TOYDIR/toy-muse" --prompts 512

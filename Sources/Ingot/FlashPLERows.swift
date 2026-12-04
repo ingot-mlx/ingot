@@ -8,9 +8,15 @@ import Foundation
 /// `fetch` copies the requested rows, in order, into a staging buffer read by `fn_ple_gather`; the GPU never reads the
 /// cache, so evicting a row has no races with the GPU. It is called from a single thread (ExpertStream's, or the
 /// prefill's); only the reads run in parallel.
+/// In Qwen4 MoE's MLX form (`FlashNextFormat.Kind.mlx`) the rows come from the 16 tables of the safetensors: each row
+/// is three reads (codes, scales and biases of its head's table) put together in the same row layout (codes | scales |
+/// biases), so the cache and `fn_ple_gather` do not change.
 public final class FlashPLERows: @unchecked Sendable {
     public let fmt: FlashNextFormat
     let fd: Int32
+    /// `mlx`: per head, (descriptor, file offset) of its weight, scales and biases tensors; the shard descriptors.
+    let tables: [[(fd: Int32, off: Int)]]
+    let tableFds: [Int32]
     static let ways = 16
     let sets: Int
     let setMask: Int
@@ -28,11 +34,37 @@ public final class FlashPLERows: @unchecked Sendable {
     public var stats = Stats()
 
     /// `bytes`: cache size (rounded to a power-of-two number of sets; 0 = no cache, everything from the SSD).
-    public init(directory: URL, fmt: FlashNextFormat, bytes: Int) throws {
-        self.fmt = fmt
-        fd = open(directory.appendingPathComponent("ple.bin").path, O_RDONLY)
+    public convenience init(directory: URL, fmt: FlashNextFormat, bytes: Int) throws {
+        let fd = open(directory.appendingPathComponent("ple.bin").path, O_RDONLY)
         guard fd >= 0 else { throw SafetensorsError.io("cannot open ple.bin") }
         _ = fcntl(fd, F_NOCACHE, 1)
+        self.init(fmt: fmt, fd: fd, tables: [], tableFds: [], bytes: bytes)
+    }
+
+    /// Qwen4 MoE's MLX form: the n-gram tables `ple.ple_embedding.ngram_embedding.{h}` of layer `fmt.pleLayer`.
+    public convenience init(store: SafetensorsStore, fmt: FlashNextFormat, bytes: Int) throws {
+        var fds: [Int32] = []
+        for f in store.files {
+            let d = open(f.path, O_RDONLY)
+            guard d >= 0 else { throw SafetensorsError.io("cannot open \(f.path)") }
+            _ = fcntl(d, F_NOCACHE, 1)
+            fds.append(d)
+        }
+        let p = try store.layerPrefix(fmt.pleLayer) + "ple.ple_embedding.ngram_embedding."
+        let tables = try (0..<fmt.pleHeads).map { h in
+            try ["weight", "scales", "biases"].map { part -> (fd: Int32, off: Int) in
+                let t = try store.info(p + "\(h).\(part)")
+                return (fds[t.shard], t.fileOffset)
+            }
+        }
+        self.init(fmt: fmt, fd: -1, tables: tables, tableFds: fds, bytes: bytes)
+    }
+
+    init(fmt: FlashNextFormat, fd: Int32, tables: [[(fd: Int32, off: Int)]], tableFds: [Int32], bytes: Int) {
+        self.fmt = fmt
+        self.fd = fd
+        self.tables = tables
+        self.tableFds = tableFds
         var s = 1
         while s * 2 * Self.ways * fmt.pleRowBytes <= bytes { s *= 2 }
         sets = bytes > 0 ? s : 0
@@ -43,8 +75,24 @@ public final class FlashPLERows: @unchecked Sendable {
         data = UnsafeMutableRawPointer.allocate(byteCount: max(self.bytes, 16), alignment: 16384)
     }
     deinit {
-        close(fd)
+        if fd >= 0 { close(fd) }
+        for d in tableFds { close(d) }
         data.deallocate()
+    }
+
+    /// The reads of row r: (descriptor, file offset, bytes, offset in the row). One in ple.bin; three in the MLX
+    /// tables (codes, scales and biases of its head).
+    func reads(_ r: UInt32) -> [(fd: Int32, off: Int, len: Int, at: Int)] {
+        if tables.isEmpty { return [(fd, offset(r), fmt.pleRowBytes, 0)] }
+        var h = fmt.pleHeads - 1
+        while UInt64(r) < fmt.pleOff[h] { h -= 1 }
+        let row = Int(UInt64(r) - fmt.pleOff[h])
+        let codes = fmt.pleHeadDim / 2, sc = fmt.pleHeadDim / fmt.pleGroup * 2
+        let t = tables[h]
+        return [
+            (t[0].fd, t[0].off + row * codes, codes, 0), (t[1].fd, t[1].off + row * sc, sc, codes),
+            (t[2].fd, t[2].off + row * sc, sc, codes + sc),
+        ]
     }
 
     @inline(__always) func setOf(_ r: UInt32) -> Int { Int((UInt64(r) &* 0x9E37_79B9_7F4A_7C15) >> 32) & setMask }
@@ -105,19 +153,27 @@ public final class FlashPLERows: @unchecked Sendable {
         if !miss.isEmpty {
             let tr = DispatchTime.now().uptimeNanoseconds
             let list = miss
-            let dataAddr = UInt(bitPattern: data), dstAddr = UInt(bitPattern: dst), fdc = fd
-            let offs = list.map { offset($0.row) }
+            let dataAddr = UInt(bitPattern: data), dstAddr = UInt(bitPattern: dst)
+            let rd = list.map { reads($0.row) }
             let bad = UnsafeMutablePointer<Int32>.allocate(capacity: list.count)
             defer { bad.deallocate() }
             let badAddr = UInt(bitPattern: bad)
             DispatchQueue.concurrentPerform(iterations: list.count) { i in
-                let o = offs[i]
-                let a0 = o & ~4095, a1 = (o + RB + 4095) & ~4095
                 let buf = UnsafeMutableRawPointer.allocate(byteCount: 8192, alignment: 16384)
-                defer { buf.deallocate() }
-                let got = pread(fdc, buf, a1 - a0, off_t(a0))
-                UnsafeMutablePointer<Int32>(bitPattern: badAddr)![i] = got == a1 - a0 ? 0 : 1
-                let src = buf + (o - a0)
+                let row = UnsafeMutableRawPointer.allocate(byteCount: RB, alignment: 16)
+                defer {
+                    buf.deallocate()
+                    row.deallocate()
+                }
+                var ok: Int32 = 0
+                for p in rd[i] {
+                    let a0 = p.off & ~4095, a1 = (p.off + p.len + 4095) & ~4095
+                    let got = pread(p.fd, buf, a1 - a0, off_t(a0))
+                    if got < p.off + p.len - a0 { ok = 1 }
+                    (row + p.at).copyMemory(from: buf + (p.off - a0), byteCount: p.len)
+                }
+                UnsafeMutablePointer<Int32>(bitPattern: badAddr)![i] = ok
+                let src = UnsafeRawPointer(row)
                 if list[i].slot >= 0 {
                     UnsafeMutableRawPointer(bitPattern: dataAddr)!.advanced(by: list[i].slot * RB)
                         .copyMemory(from: src, byteCount: RB)
@@ -130,7 +186,7 @@ public final class FlashPLERows: @unchecked Sendable {
             let failed = (0..<list.count).reduce(0) { $0 + Int(bad[$1]) }
             if failed > 0 {
                 for m in list where m.slot >= 0 { tags[m.slot] = .max }
-                throw SafetensorsError.io("pread of ple.bin failed (\(failed) rows)")
+                throw SafetensorsError.io("pread of the PLE table failed (\(failed) rows)")
             }
             stats.reads += list.count
             stats.readNs += DispatchTime.now().uptimeNanoseconds - tr
@@ -141,6 +197,7 @@ public final class FlashPLERows: @unchecked Sendable {
     /// Diagnostic (reads that bypass the page cache): of the 16 KiB pages of these rows, how many
     /// are in the macOS file cache according to `mincore` (with F_NOCACHE and aligned reads they should be 0).
     public func residentPages(rows: [UInt32]) -> (resident: Int, checked: Int) {
+        guard fd >= 0 else { return (0, 0) }
         var st = stat()
         guard fstat(fd, &st) == 0 else { return (0, 0) }
         let size = Int(st.st_size)

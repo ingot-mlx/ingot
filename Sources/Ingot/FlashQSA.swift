@@ -10,6 +10,9 @@ import Metal
 public final class FlashQSA {
     public let layer: Int
     public let wqk: MTLBuffer, wq: MTLBuffer, wk: MTLBuffer
+    /// Qwen4 MoE: the indexer projection quantized as the checkpoint ships it (4 bits; `wqk` is then empty), applied to
+    /// the half block input.
+    public let wqkQ: DenseQ?
     public let hist: [MTLBuffer]
     public var cur = 0
     public private(set) var bk: MTLBuffer
@@ -17,19 +20,33 @@ public final class FlashQSA {
     /// A row uses sparse attention with more than 512 full visible blocks: position ≥ 4·513 − 1.
     public static let firstSparsePos = 4 * (topk + 1) - 1
 
-    init(ctx: MetalContext, store: SafetensorsStore, prefix pre: String, layer: Int, maxCtx: Int, pool: KVPool? = nil)
-        throws
-    {
+    init(
+        ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, prefix pre: String, layer: Int,
+        maxCtx: Int, pool: KVPool? = nil, mlx: Bool = false
+    ) throws {
         self.layer = layer
         let ix = pre + "self_attn.indexer."
-        let t = try store.info(ix + "index_qk_proj.weight")
-        guard t.dtype == .bf16, t.shape == [640, ctx.dims.hidden] else {
-            throw SafetensorsError.format("QSA indexer: expected bf16 [640, hidden]")
+        if mlx {
+            let q = try DenseQ(store: store, config: cfg, paths: [ix + "index_qk_proj"], device: ctx.device)
+            guard q.N == 640, q.K == ctx.dims.hidden else {
+                throw SafetensorsError.format("QSA indexer: expected [640, hidden], got [\(q.N), \(q.K)]")
+            }
+            wqkQ = q
+            wqk = ctx.buffer(length: 16)
+        } else {
+            let t = try store.info(ix + "index_qk_proj.weight")
+            guard t.dtype == .bf16, t.shape == [640, ctx.dims.hidden] else {
+                throw SafetensorsError.format("QSA indexer: expected bf16 [640, hidden]")
+            }
+            let w = ctx.device.makeBuffer(length: t.byteCount, options: .storageModeShared)!
+            w.contents().copyMemory(from: store.bytes(t).baseAddress!, byteCount: t.byteCount)
+            wqk = w
+            wqkQ = nil
         }
-        let w = ctx.device.makeBuffer(length: t.byteCount, options: .storageModeShared)!
-        w.contents().copyMemory(from: store.bytes(t).baseAddress!, byteCount: t.byteCount)
-        wqk = w
-        func onePlus(_ n: String) throws -> MTLBuffer { try onePlusF32Tensor(ctx, store, n) }
+        // Norms: 1 + w of ours, or the MLX form's already folded.
+        func onePlus(_ n: String) throws -> MTLBuffer {
+            mlx ? try floatTensor(store, n, ctx.device) : try onePlusF32Tensor(ctx, store, n)
+        }
         wq = try onePlus(ix + "q_layernorm.weight")
         wk = try onePlus(ix + "k_layernorm.weight")
         hist = (0..<2).map { _ in ctx.buffer(length: (Self.window + HybridModel.decodeRows) * Self.D * 4) }
@@ -55,7 +72,7 @@ public final class FlashQSA {
         memset(hist[0].contents(), 0, hist[0].length)
     }
     public var windowBytes: Int { Self.window * Self.D * 4 }
-    public var weightBytes: Int { wqk.length + wq.length + wk.length }
+    public var weightBytes: Int { wqk.length + wq.length + wk.length + (wqkQ?.bytes ?? 0) }
 
     /// Window after folding the first `nacc` rows of the tape (like FlashPLE.encodeFold).
     func encodeFold(_ ctx: MetalContext, _ e: MTLComputeCommandEncoder, nacc: Int, histOut: MTLBuffer? = nil) throws {
@@ -89,8 +106,13 @@ struct QsaMParams {
 }
 
 extension FlashParts {
-    /// QSA indexer projection (br fp32 [rows, D] → qsaQK [rows, 640]).
-    func encodeIndexer(_ e: MTLComputeCommandEncoder, _ q: FlashQSA, rows: Int) throws {
+    /// QSA indexer projection (br fp32 [rows, D] → qsaQK [rows, 640]; Qwen4 MoE: xh half, 4 bits).
+    func encodeIndexer(_ e: MTLComputeCommandEncoder, _ q: FlashQSA, rows: Int, prefill: Bool) throws {
+        if let m = q.wqkQ {
+            // Like the other projections: the GEMM over the padded rows in prefill, the qmv in the rounds.
+            try mm(e, m, x: xh, y: qsaQK, rows: prefill ? (rows + 63) / 64 * 64 : rows, prefill: prefill)
+            return
+        }
         // In prefill, on NAX with x split into 3 bf16 chunks (159.5 → 19.7 ms per chunk; meets the fidelity bar).
         if rows > 16 {
             var p = (UInt32(rows), UInt32(640), UInt32(hidden), UInt32(hidden), UInt32(640), UInt32(0))
@@ -121,7 +143,7 @@ extension FlashParts {
         var e = e0
         if !skipIndexer {
             if let cut { e = cut(e, "qsa.idx") }
-            try encodeIndexer(e, q, rows: rows)
+            try encodeIndexer(e, q, rows: rows, prefill: prefill)
         }
         if let cut { e = cut(e, "qsa.prep") }
         let nb = (pos + rows) / 4 + 1

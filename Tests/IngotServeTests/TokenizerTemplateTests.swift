@@ -12,7 +12,12 @@ import Testing
     static let heretic = "froggeric/Qwen3.6-35B-A3B-Uncensored-Heretic-MLX-4bit"
     /// Served with Qwen's or LFM2.5's specials: escaping the content's specials must change the ids. Flash-Next has the
     /// Qwen3.8 27B's template; LFM3 (ChatML) has the same template and tokens as the CI's LFM3-1.7B-MLX-8bit.
-    static let served = [heretic, "Qwen/Qwen3.8-Flash-Next", "LiquidAI/LFM2.5-8B-A1B-MLX-4bit", lfm3]
+    /// Qwen4: the MLX conversion's tokenizer and the Jinja template of the original's `tokenizer-compat/` (its reference
+    /// tokenizer is tiktoken with trust_remote_code; the compat one renders the same text).
+    static let served = [
+        heretic, "Qwen/Qwen3.8-Flash-Next", "LiquidAI/LFM2.5-8B-A1B-MLX-4bit", lfm3,
+        "mlx-community/Qwen4-35B-A3B-4bit-text",
+    ]
     /// LFM3: the original repo's tokenizer and template (the MLX-8bit's are the same; its tokenizer.json writes the
     /// merges as strings).
     static let lfm3 = "LiquidAI/LFM3-1.7B"
@@ -130,10 +135,18 @@ import Testing
             #expect(text == ref, "\(c["name"]!.string!): diferencia en \(firstDiff(text, ref))")
             #expect(info.tokenizer.encode(text) == c["ids"]!.array!.map { $0.intValue! }, "\(c["name"]!.string!): ids")
             // The server path (escaped content, special-token escaping): with no specials in the content, identical.
+            // Qwen4's tokenizer marks <think>, </think> and <tool_call> special: a conversation that writes them in the
+            // content gets them as text there (as Qwen4's reference tokenizer does; special.json covers it).
             let p = try info.prompt(
                 messages: msgs, tools: tools, addGenerationPrompt: c["add_generation_prompt"]!.bool!, kwargs: kw)
             #expect(p.text == ref, "\(c["name"]!.string!): prompt, diferencia en \(firstDiff(p.text, ref))")
-            #expect(p.ids == c["ids"]!.array!.map { $0.intValue! }, "\(c["name"]!.string!): prompt, ids")
+            let specialsInContent = msgs.contains { m in
+                guard let t = m["content"]?.string else { return false }
+                return info.tokenizer.escapeSpecials(t) != t
+            }
+            if !specialsInContent {
+                #expect(p.ids == c["ids"]!.array!.map { $0.intValue! }, "\(c["name"]!.string!): prompt, ids")
+            }
         }
     }
 

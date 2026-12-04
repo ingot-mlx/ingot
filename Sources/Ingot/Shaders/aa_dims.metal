@@ -85,6 +85,9 @@
 #ifndef LAB_PLE_DIM
 #define LAB_PLE_DIM 2560    // width of the PLE embedding (ple_embed_dim): LAB_PLE_DIM / LAB_PLE_H per head
 #endif
+#ifndef LAB_PLE_G
+#define LAB_PLE_G 32        // group of the 4-bit PLE rows: 32 in our Flash-Next format, 64 in Qwen4 MoE's MLX tables
+#endif
 #ifndef LAB_NWT
 #define LAB_NWT bfloat      // type of the small weights (norms, conv, dt_bias): float in Bonsai 2 and Flash-Next (A_log: always float)
 #endif

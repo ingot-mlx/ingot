@@ -20,6 +20,8 @@ import Testing
         case "qwen3.5-0.8b": cfg = try ModelSpecTests.q35small()
         case "bonsai-2-27b": cfg = try ModelSpecTests.bonsai27()
         case "qwen3.8-flash-next": cfg = try ModelSpecTests.flashNext()
+        // Qwen4-35B-A3B (MLX): Flash-Next's kernels at hidden 2048, 256 experts top-8 and PLE rows in groups of 64.
+        case "qwen4-35b-a3b": cfg = try ModelSpecTests.qwen4()
         case "lfm2.5-24b-a2b": cfg = try ModelSpecTests.lfm2()
         case "lfm2.5-8b-a1b": cfg = try ModelSpecTests.lfm25_8b()
         // Granite 4.1 3B (ungated, no QK-norm, head 64, G = 5, g32 from its config: LAB_G32); -qkvb below adds the
@@ -59,7 +61,7 @@ import Testing
         "qwen3.6-35b-a3b", "qwen3.8-27b", "lfm2.5-24b-a2b", "bonsai-2-27b", "qwen3.8-flash-next", "muse-glimmer-30b",
         "lfm2.5-8b-a1b", "qwen3.6-gelu",
         "granite-4.1-3b-qkvb", "qwen3.5-0.8b", "gemma4-31b", "gemma4-31b-full",
-        "gpt-oss-20b", "nemotron-3.5-lightning", "nemotron-3-nano-4b", "glm-4.7-flash", "lfm3-1.7b",
+        "gpt-oss-20b", "nemotron-3.5-lightning", "nemotron-3-nano-4b", "glm-4.7-flash", "lfm3-1.7b", "qwen4-35b-a3b",
     ])
     func everyKernelInstanceBuilds(model: String) throws {
         let ctx = try MetalContext(dims: try Self.dims(model))

@@ -8,12 +8,14 @@
 // of sums (independent of how many rows there are): per-row invariance for speculative verification.
 
 constant constexpr uint FN_D = LAB_HIDDEN, FN_S = LAB_HC_S, FN_W = FN_S * LAB_HIDDEN;
-// PLE: heads, 2-gram heads, embedding width and per-head width; rows of ple.bin, 4-bit g32 MLX
-// (codes | bf16 scales | bf16 biases: 80 | 10 | 10 B, 160 per head).
+// PLE: heads, 2-gram heads, embedding width and per-head width; table rows, MLX 4-bit with groups of FN_PG
+// (codes | bf16 scales | bf16 biases): in ple.bin, g32 (80 | 10 | 10 B, 160 per head); in Qwen4 MoE's MLX tables,
+// g64 (64 | 4 | 4 B, 128 per head, FlashPLERows puts the three pieces together).
 constant constexpr uint FN_PH = LAB_PLE_H, FN_PHN = LAB_PLE_HPN, FN_PD = LAB_PLE_DIM, FN_PHD = FN_PD / FN_PH,
-                        FN_PSC = FN_PHD / 2, FN_PBI = FN_PSC + FN_PHD / 32 * 2, FN_PRB = FN_PBI + FN_PHD / 32 * 2;
+                        FN_PG = LAB_PLE_G, FN_PSC = FN_PHD / 2, FN_PBI = FN_PSC + FN_PHD / FN_PG * 2,
+                        FN_PRB = FN_PBI + FN_PHD / FN_PG * 2;
 static_assert(FN_D % 64 == 0, "Flash-Next: hidden must be a multiple of 64");
-static_assert(FN_PD % FN_PH == 0 && FN_PHD % 32 == 0, "PLE: per-head width must be whole and a multiple of the group (32)");
+static_assert(FN_PD % FN_PH == 0 && FN_PHD % FN_PG == 0, "PLE: per-head width must be whole and a multiple of the group");
 static_assert(FN_PH <= 16 && FN_PHN <= FN_PH, "PLE: at most 16 heads (the parameters carry 16 slots)");
 // Tiles of the per-row reduction kernels (fn_gnorm, fn_ple_gate, fn_bf16_mm): FN_TG threads, FN_NSG simdgroups.
 constant constexpr uint FN_TG = 256, FN_NSG = FN_TG / 32;
@@ -158,7 +160,7 @@ struct FnHCParams { uint rows; uint R; uint ldd; uint inject; };
 // (8–15) with the previous tokens of the same segment (EOS cuts: a previous token that crosses an EOS is EOS),
 // t0·m0 ^ t1·m1 [^ t2·m2], modulo the head size plus its offset.
 
-// Gather: table rows (MLX 4-bit g32: 20 u32 of codes | 5 bf16 scales | 5 bf16 biases, 100 B) already in
+// Gather: table rows (MLX 4-bit, FN_PRB bytes: codes | scales | biases; 100 B in Flash-Next) already in
 // `rows` (the row cache or the staging buffer; slot[t·16 + h] = row of that position and head) →
 // emb half [rows, FN_PD] with head h at [FN_PHD·h, FN_PHD·(h + 1)) (2560 and 160 in Flash-Next).
 [[kernel]] void fn_ple_gather(const device uchar* rows [[buffer(0)]],
@@ -171,8 +173,8 @@ struct FnHCParams { uint rows; uint R; uint ldd; uint inject; };
     const device uchar* r = rows + size_t(slot[t * FN_PH + h]) * FN_PRB;
     const uint word = ((const device uint*)r)[j / 8];
     const float q = float((word >> (4 * (j % 8))) & 15u);
-    const float s = float(((const device bfloat*)(r + FN_PSC))[j / 32]);
-    const float b = float(((const device bfloat*)(r + FN_PBI))[j / 32]);
+    const float s = float(((const device bfloat*)(r + FN_PSC))[j / FN_PG]);
+    const float b = float(((const device bfloat*)(r + FN_PBI))[j / FN_PG]);
     emb[size_t(t) * FN_PD + c] = half(fma(q, s, b));
 }
 
@@ -657,6 +659,216 @@ template [[host_name("fn_moe_down_vnax_sg2")]] [[kernel]] void fn_moe_down_vnax<
 template [[host_name("fn_moe_down_vnax_sg5")]] [[kernel]] void fn_moe_down_vnax<5>(const device float*,
     const device uchar*, const device uint*, const device uint4*, device float*, constant FnQ2Params&, uint2, uint,
     ushort, ushort);
+
+// ---------------------------------------------------------------------------------------------
+// Qwen4 MoE: MLX 4-bit affine experts (groups of 64, bf16 scale and bias) in the records ExpertStream packs from
+// `switch_mlp` (gate | up | down, each weights | scales | biases). The same tiles, grids and outputs as the Q2 kernels
+// above: the round ones (fn_moe_*_vnax_q4) with VNaxW fragments (vnax_loadw, the Qwen3.6 MoE's dequantization),
+// the prefill ones (fn_moe_*_nax_q4) with the shared NAX bodies over AffineSrc<4, 64>.
+struct FnQ4Params { uint rec; uint gc; uint gs; uint gb; uint uc; uint us; uint ub; uint dc; uint ds; uint db; uint T; };
+
+// The shared expert gate's logit (column 0 of src [rows, p.y]) into column p.w of dst [rows, p.z]: the router's
+// column E, where moe_route_topk_fn reads it. One thread per row.
+[[kernel]] void fn_put_col(const device float* src [[buffer(0)]],
+                           device float*       dst [[buffer(1)]],
+                           constant uint4&     p   [[buffer(2)]],   // (rows, lds, ldd, column)
+                           uint gid [[thread_position_in_grid]]) {
+    if (gid < p.x) dst[size_t(gid) * p.z + p.w] = src[size_t(gid) * p.y];
+}
+
+template <int SGS>
+[[kernel]] void fn_moe_gateup_vnax_q4(const device half*   x      [[buffer(0)]],
+                                      const device uchar*  arena  [[buffer(1)]],
+                                      const device uint*   smap   [[buffer(2)]],
+                                      const device uint4*  tiles  [[buffer(3)]],
+                                      const device uint*   sorted [[buffer(4)]],
+                                      device float*        h      [[buffer(5)]],
+                                      constant FnQ4Params& p      [[buffer(6)]],
+                                      uint2 tg [[threadgroup_position_in_grid]],
+                                      uint tid [[thread_index_in_threadgroup]],
+                                      ushort sg [[simdgroup_index_in_threadgroup]],
+                                      ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float red[2][SGS * 16 * 16];
+    const uint4 tl = tiles[tg.y];
+    const uint R = tl.z, n0 = tg.x * 16;
+    const short2 co = nax_coord(lane);
+    const uint fm = co.x, fn = co.y;
+    const uint r0 = sorted[tl.y + min(fm, R - 1)] / FN_K, r1 = sorted[tl.y + min(fm + 8, R - 1)] / FN_K;
+    const device uchar* rec = arena + size_t(smap[tl.x]) * p.rec;
+    const device uint* wg = (const device uint*)(rec + p.gc);
+    const device uint* wu = (const device uint*)(rec + p.uc);
+    const device bfloat* sgp = (const device bfloat*)(rec + p.gs);
+    const device bfloat* bgp = (const device bfloat*)(rec + p.gb);
+    const device bfloat* sup = (const device bfloat*)(rec + p.us);
+    const device bfloat* bup = (const device bfloat*)(rec + p.ub);
+    nax_ffrag ag = 0, au = 0;
+    for (uint kb = sg; kb < FN_D / 64; kb += SGS) {
+        const uint kk = kb * 64 + (fn / 4) * 16;
+        half x0[16], x1[16];
+        vnax_load16(x0, x + size_t(r0) * FN_D + kk);
+        vnax_load16(x1, x + size_t(r1) * FN_D + kk);
+        const VNaxW g = vnax_loadw<64>(wg, sgp, bgp, n0 + fm, FN_D / 8, FN_D / 64, kk, kb);
+        const VNaxW u = vnax_loadw<64>(wu, sup, bup, n0 + fm, FN_D / 8, FN_D / 64, kk, kb);
+        VUNROLL for (int c = 0; c < 4; c++) nax_mma2(ag, au, vnax_afrag(x0, x1, c), g.frag(c), u.frag(c));
+    }
+    VUNROLL for (int e = 0; e < 8; e++) {
+        const uint i = (sg * 16 + fm + 8 * (e / 4)) * 16 + fn + e % 4;
+        red[0][i] = ag[e]; red[1][i] = au[e];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = tid; i < R * 16; i += SGS * 32) {
+        const uint m = i / 16, n = i % 16;
+        float gv = 0, uv = 0;
+        VUNROLL for (int q = 0; q < SGS; q++) { gv += red[0][(q * 16 + m) * 16 + n]; uv += red[1][(q * 16 + m) * 16 + n]; }
+        h[size_t(tl.y + m) * FN_I + n0 + n] = gv * fn_sigmoid(gv) * uv;
+    }
+}
+
+template <int SGS>
+[[kernel]] void fn_moe_down_vnax_q4(const device float*  h      [[buffer(0)]],
+                                    const device uchar*  arena  [[buffer(1)]],
+                                    const device uint*   smap   [[buffer(2)]],
+                                    const device uint4*  tiles  [[buffer(3)]],
+                                    device float*        y      [[buffer(4)]],
+                                    constant FnQ4Params& p      [[buffer(5)]],
+                                    uint2 tg [[threadgroup_position_in_grid]],
+                                    uint tid [[thread_index_in_threadgroup]],
+                                    ushort sg [[simdgroup_index_in_threadgroup]],
+                                    ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float red[SGS * 16 * 32];
+    const uint4 tl = tiles[tg.y];
+    const uint R = tl.z, n0 = tg.x * 32;
+    const short2 co = nax_coord(lane);
+    const uint fm = co.x, fn = co.y;
+    const uint r0 = tl.y + min(fm, R - 1), r1 = tl.y + min(fm + 8, R - 1);
+    const device uchar* rec = arena + size_t(smap[tl.x]) * p.rec;
+    const device uint* wd = (const device uint*)(rec + p.dc);
+    const device bfloat* sd = (const device bfloat*)(rec + p.ds);
+    const device bfloat* bd = (const device bfloat*)(rec + p.db);
+    nax_ffrag acc0 = 0, acc1 = 0;
+    for (uint kb = sg; kb < FN_I / 64; kb += SGS) {
+        const uint kk = kb * 64 + (fn / 4) * 16;
+        half x0[16], x1[16];
+        VUNROLL for (int i = 0; i < 4; i++) {
+            const float4 a = ((const device float4*)(h + size_t(r0) * FN_I + kk))[i];
+            const float4 b = ((const device float4*)(h + size_t(r1) * FN_I + kk))[i];
+            x0[4 * i] = half(a.x); x0[4 * i + 1] = half(a.y); x0[4 * i + 2] = half(a.z); x0[4 * i + 3] = half(a.w);
+            x1[4 * i] = half(b.x); x1[4 * i + 1] = half(b.y); x1[4 * i + 2] = half(b.z); x1[4 * i + 3] = half(b.w);
+        }
+        // Fragment 0 = columns n0 + fm and n0 + fm + 8; fragment 1 = n0 + 16 + fm and n0 + 24 + fm.
+        const VNaxW w0 = vnax_loadw<64>(wd, sd, bd, n0 + fm, FN_I / 8, FN_I / 64, kk, kb);
+        const VNaxW w1 = vnax_loadw<64>(wd, sd, bd, n0 + 16 + fm, FN_I / 8, FN_I / 64, kk, kb);
+        VUNROLL for (int c = 0; c < 4; c++) nax_mma2(acc0, acc1, vnax_afrag(x0, x1, c), w0.frag(c), w1.frag(c));
+    }
+    VUNROLL for (int e = 0; e < 8; e++) {
+        const uint rr = sg * 16 + fm + 8 * (e / 4), cc = fn + e % 4;
+        red[rr * 32 + cc] = acc0[e]; red[rr * 32 + 16 + cc] = acc1[e];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = tid; i < R * 32; i += SGS * 32) {
+        const uint m = i / 32, n = i % 32;
+        float v = 0;
+        VUNROLL for (int q = 0; q < SGS; q++) v += red[(q * 16 + m) * 32 + n];
+        y[size_t(tl.y + m) * FN_D + n0 + n] = v;
+    }
+}
+template [[host_name("fn_moe_gateup_vnax_q4_sg8")]] [[kernel]] void fn_moe_gateup_vnax_q4<8>(const device half*,
+    const device uchar*, const device uint*, const device uint4*, const device uint*, device float*,
+    constant FnQ4Params&, uint2, uint, ushort, ushort);
+template [[host_name("fn_moe_down_vnax_q4_sg5")]] [[kernel]] void fn_moe_down_vnax_q4<5>(const device float*,
+    const device uchar*, const device uint*, const device uint4*, device float*, constant FnQ4Params&, uint2, uint,
+    ushort, ushort);
+
+template <int BM, int BK>
+[[kernel, max_total_threads_per_threadgroup(NX_THREADS)]] void fn_moe_gateup_nax_q4(
+    const device half*   x      [[buffer(0)]],
+    const device uchar*  arena  [[buffer(1)]],
+    const device uint*   smap   [[buffer(2)]],
+    const device uint4*  tiles  [[buffer(3)]],
+    const device uint*   sorted [[buffer(4)]],
+    device half*         h      [[buffer(5)]],
+    constant FnQ4Params& p      [[buffer(6)]],
+    uint3  tgid [[threadgroup_position_in_grid]],
+    uint   tid  [[thread_index_in_threadgroup]],
+    ushort sgid [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]])
+{
+    using Src = AffineSrc<4, 64>;
+    constexpr int FM = BM / 16, LDW = BK + 8, LDA = BK + 8;
+    using AS = NaxAStage<BM, BK>;
+    threadgroup half wgs[64 * LDW];
+    threadgroup half wus[64 * LDW];
+    threadgroup half xs[BM * LDA];
+    const uint4 td = tiles[tgid.y];
+    const uint r0 = td.y, rows = td.z;
+    const uint n0 = tgid.x * 64;
+    const int tn = sgid * 16;
+    const short2 c = nax_coord(lane);
+    array<const device half*, AS::NI> rp;
+    NAX_UNROLL for (int i = 0; i < AS::NI; i++) {
+        const uint r = (tid + i * NX_THREADS) / AS::CPR;
+        rp[i] = r < rows ? x + size_t(sorted[r0 + r] / FN_K) * FN_D : nullptr;
+    }
+    const device uchar* rec = arena + size_t(smap[td.x]) * p.rec;
+    const Src g{(const device uint*)(rec + p.gc), (const device bfloat*)(rec + p.gs), (const device bfloat*)(rec + p.gb)};
+    const Src u{(const device uint*)(rec + p.uc), (const device bfloat*)(rec + p.us), (const device bfloat*)(rec + p.ub)};
+    const int live = min(int(rows + 15) / 16, FM);
+#define FGU4(L) moe_gateup_body<Src, false, BM, 1, BK, 1, L, FN_D, FN_I>(g, u, h, rp, wgs, wus, xs, FN_D, FN_I, n0, r0, rows, tn, c, tid)
+    if (FM >= 4 && live == 4) { if constexpr (FM >= 4) FGU4((4 > FM ? FM : 4)); }
+    else if (FM >= 3 && live == 3) { if constexpr (FM >= 3) FGU4((3 > FM ? FM : 3)); }
+    else if (FM >= 2 && live == 2) { if constexpr (FM >= 2) FGU4((2 > FM ? FM : 2)); }
+    else FGU4(1);
+#undef FGU4
+}
+
+template <int BM, int BK>
+[[kernel, max_total_threads_per_threadgroup(NX_THREADS)]] void fn_moe_down_nax_q4(
+    const device half*   hin    [[buffer(0)]],
+    const device uchar*  arena  [[buffer(1)]],
+    const device uint*   smap   [[buffer(2)]],
+    const device uint4*  tiles  [[buffer(3)]],
+    device float*        y      [[buffer(4)]],
+    constant FnQ4Params& p      [[buffer(5)]],
+    uint3  tgid [[threadgroup_position_in_grid]],
+    uint   tid  [[thread_index_in_threadgroup]],
+    ushort sgid [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]])
+{
+    using Src = AffineSrc<4, 64>;
+    constexpr int FM = BM / 16, LDW = BK + 8, LDA = BK + 8;
+    using AS = NaxAStage<BM, BK>;
+    threadgroup half ws[128 * LDW];
+    threadgroup half xs[BM * LDA];
+    const uint4 td = tiles[tgid.y];
+    const uint r0 = td.y, rows = td.z;
+    const uint n0 = tgid.x * 128;
+    const int tn = sgid * 32;
+    const short2 c = nax_coord(lane);
+    array<const device half*, AS::NI> rp;
+    NAX_UNROLL for (int i = 0; i < AS::NI; i++) {
+        const uint r = (tid + i * NX_THREADS) / AS::CPR;
+        rp[i] = r < rows ? hin + size_t(r0 + r) * FN_I : nullptr;
+    }
+    const device uchar* rec = arena + size_t(smap[td.x]) * p.rec;
+    const Src w{(const device uint*)(rec + p.dc), (const device bfloat*)(rec + p.ds), (const device bfloat*)(rec + p.db)};
+    const int live = min(int(rows + 15) / 16, FM);
+#define FDN4(L) moe_down_body<Src, float, BM, 1, BK, 1, L, FN_I, FN_D>(w, y, rp, ws, xs, FN_I, FN_D, n0, r0, rows, tn, c, tid)
+    if (FM >= 4 && live == 4) { if constexpr (FM >= 4) FDN4((4 > FM ? FM : 4)); }
+    else if (FM >= 3 && live == 3) { if constexpr (FM >= 3) FDN4((3 > FM ? FM : 3)); }
+    else if (FM >= 2 && live == 2) { if constexpr (FM >= 2) FDN4((2 > FM ? FM : 2)); }
+    else FDN4(1);
+#undef FDN4
+}
+
+#define FN_NAX_Q4_INST(BM, BK) \
+  template [[host_name("fn_moe_gateup_nax_q4_bm" #BM "_bk" #BK)]] [[kernel]] void fn_moe_gateup_nax_q4<BM, BK>( \
+      const device half*, const device uchar*, const device uint*, const device uint4*, const device uint*, \
+      device half*, constant FnQ4Params&, uint3, uint, ushort, ushort); \
+  template [[host_name("fn_moe_down_nax_q4_bm" #BM "_bk" #BK)]] [[kernel]] void fn_moe_down_nax_q4<BM, BK>( \
+      const device half*, const device uchar*, const device uint*, const device uint4*, device float*, \
+      constant FnQ4Params&, uint3, uint, ushort, ushort);
+FN_NAX_Q4_INST(16, 64)
+FN_NAX_Q4_INST(32, 64)
 
 // ---------------------------------------------------------------------------------------------
 // Prefill HC fused (8-bit): the `up` rows are reordered at load (row d·4 + s = the original s·D + d),

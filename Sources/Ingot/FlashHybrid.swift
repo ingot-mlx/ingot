@@ -272,7 +272,7 @@ extension HybridModel {
             let q = fn.qsa[i]
             let brZero = try hc(lp.hcA, f32: q != nil, zero: true)
             if case .attn(let a) = l.mixer, let q {
-                try t.seg("qsa.idx") { try fn.encodeIndexer($0, q, rows: R) }
+                try t.seg("qsa.idx") { try fn.encodeIndexer($0, q, rows: R, prefill: pf) }
                 try t.seg("qsa") {
                     try fn.encodeQSA(
                         $0, q, attn: a, rows: R, pos: pos, nacc: 0, state: nil, prefill: pf,
@@ -314,9 +314,7 @@ extension HybridModel {
                 preconditionFailure()
             }
             _ = try hc(lp.hcF, inj: true)
-            try t.seg("moe.router") {
-                try fn.mm($0, lp.router, x: fn.xh, y: fn.logitsR, rows: pf ? M : R, prefill: pf)
-            }
+            try t.seg("moe.router") { try fn.encodeRouter($0, lp, rows: R, padded: M, prefill: pf) }
             try t.seg("moe.route+group") { try fn.encodeRouteGroup($0, rows: R, prefill: pf) }
             try t.seg("moe.shared") {
                 try fn.mm($0, lp.sGU, x: fn.xh, y: fn.gu, rows: pf ? M : R, prefill: pf)

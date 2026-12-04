@@ -48,7 +48,7 @@ curl -s http://127.0.0.1:8090/v1/chat/completions -H 'Content-Type: application/
 
 `ingot serve` chooses the context, the prefix cache, the snapshots, the prefill chunk and the drafter from the Mac's
 memory and the model's size, and refuses to load a model that does not fit even at 8K context and without a drafter.
-The table is that plan (context · drafter) for models in 4-bit MLX form, as of 2026-10-30. **Only the 32 GB column was
+The table is that plan (context · drafter) for models in 4-bit MLX form, as of 2026-10-30 (the Qwen4 row, 2026-12-04). **Only the 32 GB column was
 run on a real Mac**; the 16, 24 and 48 GB columns are `ingot plan --mem-limit-gb N` simulations (the GPU memory limit
 scaled with the Mac's memory, which a real Mac may not match), and nothing here is a speed measurement. «no» = does not
 fit.
@@ -56,6 +56,7 @@ fit.
 | Model (weights) | 16 GB | 24 GB | 32 GB | 48 GB |
 |---|---|---|---|---|
 | Qwen3.6-35B-A3B MoE and its fine-tunes (19.5 GB) | 64K · drafter, experts from the SSD (6.4 GB cache) | 64K · drafter, experts from the SSD (13.1 GB cache) | 128K · drafter | 256K · drafter |
+| Qwen4-35B-A3B MoE, text (31.3 GB: 1.8 dense + 18.1 experts + 11.5 n-gram tables)\*\* | 64K · experts from the SSD (5.2 GB cache) | 64K · experts from the SSD (11.9 GB cache) | 128K · 98 % of the experts in memory (17.8 GB cache) | 128K · all experts in memory |
 | Qwen3.8-27B (15.1 GB) | no | 16K · no drafter | 64K · drafter | 256K · drafter |
 | LFM2.5-24B-A2B (13.6 GB)\* | no | 128K | 128K | 128K |
 | Gemma 4 26B-A4B (14.2 GB) | no | 64K · drafter | 256K · drafter | 256K · drafter |
@@ -64,11 +65,13 @@ fit.
 | LFM2.5-8B-A1B (4.8 GB)\* | 125K | 125K | 125K | 125K |
 
 \* The plan warns that the calibration for this family is estimated, not measured.
+\*\* Qwen4 MoE has no drafter yet. Its n-gram embedding tables (11.5 GB at 4 bits) never go to the GPU in any column:
+each token reads 16 of their rows, which come from the SSD through a 0.5 GB CPU row cache (`--ple-cache-mb`).
 
 When the Qwen3.6 MoE does not fit in memory with 32K of context and its drafter, the plan reads its experts from the SSD
 and gives the expert cache all the memory left after 64K of context, a 0.25 GB prefix cache, 4 snapshots and the drafter
 (exact, but slower than in memory: the more cache, the faster). Only the Qwen3.6 MoE family can do it (Flash-Next
-always does). `--expert-cache-gb X` sets the cache by hand, and then the plan fits the rest around it. If a Mac reports
+and Qwen4 MoE always read their experts through the expert cache, which holds all of them when they fit). `--expert-cache-gb X` sets the cache by hand, and then the plan fits the rest around it. If a Mac reports
 less GPU memory than assumed, fewer rows fit and the expert cache is smaller: with 10.7 GB of GPU memory on a 16 GB
 Mac, 3.7 GB (`ingot plan --mem-limit-gb 16 --rws-gb 10.7`); with 16 GB on a 24 GB Mac, 9.0 GB, and only gpt-oss-20b (64K,
 without its drafter) and LFM2.5-8B-A1B fit without SSD experts (`ingot plan --mem-limit-gb 24 --rws-gb 16`).
@@ -165,6 +168,7 @@ names what is missing, never a silent fallback.
 |---|---|---|---|
 | Qwen3.5/3.6 MoE (`qwen3_5_moe`) | Qwen3.6-35B-A3B Heretic, 4-bit (`moe`) | 4-bit MLX conversions such as `froggeric/Qwen3.6-35B-A3B-Uncensored-Heretic-MLX-4bit`; the CI uses a calibrated 4-bit conversion | `incoai/Qwen3.6-35B-A3B-DFlash2` |
 | Qwen3.5/3.8 dense (`qwen3_5`; also Bonsai 2) | Qwen3.5-0.8B (`dense`) | `mlx-community/Qwen3.5-0.8B-4bit`; larger ones such as Qwen3.8-27B | the model's `drafter/` folder (27B); none on the small ones |
+| Qwen4 MoE (`qwen4_moe`) | Qwen4-35B-A3B 4-bit text (`qwen4`) | `mlx-community/Qwen4-35B-A3B-4bit-text` (text only: no vision tower nor MTP head); Flash-Next's architecture run from the MLX weights ([ADR 0008](docs/adr/0008-qwen4-moe-from-mlx-safetensors-with-n-gram-tables-on-the-ssd.md)) | none |
 | Qwen3.8-Flash-Next (`qwen4_exp`) | Flash-Next Q2 (`flash`) | own lossless format, converted with `scripts/flashnext/` from `Qwen/Qwen3.8-Flash-Next` and the Q2 GGUF experts, layout under `ingot` in `config.json` ([ADR 0006](docs/adr/0006-weights-mlx-safetensors-no-gguf-flash-next-format-and-ssd-experts.md)) | `incoai/Qwen3.8-Flash-Next-DFlash2` |
 | LFM2 / LFM2.5 (`lfm2_moe`) | LFM2.5-8B-A1B (`lfm`) | `LiquidAI/LFM2.5-8B-A1B-MLX-4bit` | none |
 | LFM3 (`lfm3`) | LFM3-1.7B (`lfm3`) | `LiquidAI/LFM3-1.7B-MLX-8bit` | none |
@@ -192,7 +196,7 @@ the command, not on the model's name.
 | `--tree N` | draft tree of N nodes on dense Qwen models with DFlash2, greedy, prompts under 16K (exact) | 12 (`0` = the chain) |
 | `--drafter org/repo\|dir\|none` | drafter | the model's `drafter/` or the family's |
 | `--max-ctx`, `--prefix-cache-gb`, `--snapshots`, `--chunk`, `--mem-limit-gb`, `--rws-gb`, `--kv-pool` | memory plan overrides | from the plan |
-| `--expert-cache-gb X` | keep X GB of experts in memory and read the rest from the SSD (exact) | all in memory if the model fits; if not, the Qwen3.6 MoE streams with the cache the plan leaves; Flash-Next always streams |
+| `--expert-cache-gb X` | keep X GB of experts in memory and read the rest from the SSD (exact) | all in memory if the model fits; if not, the Qwen3.6 MoE streams with the cache the plan leaves; Flash-Next and Qwen4 MoE always stream (Qwen4 with every expert in the cache when they fit) |
 | `--expert-skip-rank N` | Flash-Next: do not wait for missing experts whose best rank among the rows is N + 1 or worse (5 = ranks 6–10; lossy; 0 = off) | 5 in `ingot serve`, off elsewhere |
 | `--spec-rows N`, `--prep-trace` | benches: fixed verification rows; prompt preparation timings | off |
 | `--exp key=value` | experiments on branches only; nothing reads them on main | none |
@@ -216,7 +220,8 @@ Sources/Ingot/        the engine
   Generate.swift         normal, speculative and chained generation; TreeVerify.swift, CopySpec.swift, SpecRows.swift
   Drafter.swift          DFlash2 drafter (context ring, block, selector)
   Engine.swift           InferenceEngine: live state and snapshots; PrefixCache.swift, BatchServe.swift
-  Flash*.swift           Qwen3.8-Flash-Next (hyper-connections, PLE, QSA, int8 Q2 experts)
+  Flash*.swift           Qwen3.8-Flash-Next and Qwen4 MoE (hyper-connections, PLE, QSA, int8 Q2 experts, 4-bit MLX
+                         experts and n-gram tables)
   Expert*.swift          experts read from the SSD (cache, read-ahead, prefill streaming)
   Sampling.swift         sampling parameters and GPU candidates
   EngineOptions.swift    engine options (set by the CLI)

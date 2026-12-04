@@ -102,6 +102,9 @@ public struct ToyDims {
         return d
     }
 
+    /// Qwen4 MoE (qwen4_moe): the real one's hidden, like Flash-Next (the HC, the PLE and the QSA fix it).
+    public static func qwen4Moe(_ r: ToyReal) -> ToyDims { flashNext(r) }
+
     /// LFM2.5 (lfm2_moe): the real one's hidden; the head is hidden / heads.
     public static func lfm(_ r: ToyReal) -> ToyDims {
         let h = r.int("hidden_size"), qh = r.int("num_attention_heads")
@@ -226,6 +229,24 @@ public enum ToyConfig {
         c["eos_token_id"] = [ToyCut.tok(248_046), ToyCut.tok(248_044)]
         c["quantization"] = quant; c["quantization_config"] = quant; c["ingot"] = ingotBlock
         c["ingot_toy"] = ["arch": "qwen4_exp", "seed": seed] as [String: Any]
+        return c
+    }
+
+    /// Base of the n-gram table sizes of toy-qwen4-moe (`ngram_vocab_size_base`): 16 heads of ~4K rows (the primes
+    /// after it) instead of ~10M, the declared cut of the PLE table (4.6 MB instead of 11.5 GB).
+    public static let qwen4NgramBase = 4000
+
+    /// config.json of Qwen4 MoE in its MLX form (toy-qwen4-moe): Flash-Next's text_config with the toy's n-gram base
+    /// and the MLX quantization (the router stays bf16: no entry, as in the real one).
+    public static func qwen4(_ d: ToyDims, pleLayer: Int, quant: [String: Any], seed: Int) -> [String: Any] {
+        var c = pick(d.real.json, ["architectures", "model_type", "tie_word_embeddings"])
+        var t = flashText(d, pleLayer: pleLayer)
+        t["vocab_size"] = ToyCut.vocab
+        t["ngram_vocab_size_base"] = qwen4NgramBase
+        c["text_config"] = t
+        c["eos_token_id"] = [ToyCut.tok(248_046), ToyCut.tok(248_044)]
+        c["quantization"] = quant; c["quantization_config"] = quant
+        c["ingot_toy"] = ["arch": "qwen4_moe", "seed": seed] as [String: Any]
         return c
     }
 

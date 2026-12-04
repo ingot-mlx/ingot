@@ -38,7 +38,10 @@ head glued stray digits to words; prompts `ref/out/prompts-glm` with the default
 `ref/prompts.py --fixed-now` (its template prints the date) with the default template, `Reasoning strength: high`;
 written without a drafter (the greedy does not depend on it); the weights, with the incoai DFlash2 in `drafter/`, are kept outside the repo), and `LFM3-1.7B-MLX-8bit` (`LiquidAI`, revision `ee7667f3cfcc`, 8 bits g64, prompts
 `ref/out/prompts-lfm3` with the default template, reasoning on (the prompt ends in `<|im_start|>assistant\n<think>`);
-mlx-lm reference through `ref/lfm3_ref.py` (mlx-lm PR #2016's `lfm3.py`); the CI's LFM3; the weights are kept outside the repo))
+mlx-lm reference through `ref/lfm3_ref.py` (mlx-lm PR #2016's `lfm3.py`); the CI's LFM3; the weights are kept outside the repo), and
+`Qwen4-35B-A3B-4bit-text` (`mlx-community`, revision `a273992c21ff`, prompts `ref/out/prompts-qwen4` with the default
+template (`reasoning_effort` high: the system line and `<think>`); mlx-lm reference through `ref/qwen4_ref.py` (mlx-lm
+PR #2140 at `7b35ab5`, from `ref/.venv-qwen4`); the CI's Qwen4 MoE; the weights are kept outside the repo))
 and from tokenized prompts in `ref/out/prompts*` (written by `ref/prompts.py`, not tracked in
 git). Elsewhere they only match with the same weights, the same prompt files and the same hardware; otherwise write
 your own with `ingot-dev gen ... --golden ref/golden/<model>.json --write-golden`.
@@ -46,6 +49,6 @@ your own with `ingot-dev gen ... --golden ref/golden/<model>.json --write-golden
 `scripts/ci.sh --real TAG,...` reads the model paths from the variables of the `REAL_MODELS` table in
 `scripts/ci/real.sh` (one real model per tier-1 family: `CI_MODEL_MOE`, `CI_MODEL_DENSE`, `CI_MODEL_FLASH`,
 `CI_MODEL_LFM`, `CI_MODEL_GRANITE`, `CI_MODEL_GEMMA4`, `CI_MODEL_GPTOSS`, `CI_MODEL_NEMOTRON`, `CI_MODEL_GLM`,
-`CI_MODEL_MUSE` and `CI_MODEL_LFM3`) and looks up
+`CI_MODEL_MUSE`, `CI_MODEL_LFM3` and `CI_MODEL_QWEN4`) and looks up
 `ref/golden/<basename of the model path>.json`. The other real goldens here are bench goldens, not loaded by the CI.
 Gemma 3 (tier 2) has no golden here any more: its 270M left the CI and its references left `ref/out`.

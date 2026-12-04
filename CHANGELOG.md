@@ -6,6 +6,14 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ## [Unreleased]
 
+### Added
+
+- Qwen4 MoE (`qwen4_moe`): Qwen4-35B-A3B in its MLX 4-bit text form (`mlx-community/Qwen4-35B-A3B-4bit-text`), text
+  generation in `ingot serve`, `ingot run` and `ingot plan`. It runs Flash-Next's architecture (hyper-connections,
+  n-gram embeddings, sparse attention) from the MLX weights as they are: the experts go through the expert cache (all
+  of them in memory on a 32 GB Mac when they fit) and the 11.5 GB of n-gram tables stay on the SSD behind a 0.5 GB
+  CPU row cache. No drafter yet; images, video and the MTP head are not supported.
+
 ## [0.1.2] - 2026-11-03
 
 ### Changed

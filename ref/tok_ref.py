@@ -35,6 +35,7 @@ HUB = os.environ.get("HF_HUB_CACHE", os.path.expanduser("~/.cache/huggingface/hu
 REPOS = [
     "froggeric/Qwen3.6-35B-A3B-Uncensored-Heretic-MLX-4bit",
     "Qwen/Qwen3.8-Flash-Next",
+    "mlx-community/Qwen4-35B-A3B-4bit-text",
     "LiquidAI/LFM2.5-8B-A1B-MLX-4bit",
     "google/gemma-4-26B-A4B-it",
     "meta-models/Muse-Glimmer-30B",

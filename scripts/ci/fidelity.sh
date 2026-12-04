@@ -7,6 +7,11 @@ ref_py_check() {
     # shellcheck disable=SC2015  # `A && B || fail`: fail on either
     [ -n "$REF_PY" ] && "$REF_PY" -c 'import mlx_lm' 2>/dev/null \
         || fail "--toy: missing the Python with mlx-lm (CI_REF_PY; see README, ref/.venv)"
+    # CI_REF_PY_QWEN4: the one for toy-qwen4-moe, with mlx-lm's qwen4_moe (ref/qwen4_ref.py; default ref/.venv-qwen4).
+    QWEN4_REF_PY="${CI_REF_PY_QWEN4:-$PWD/ref/.venv-qwen4/bin/python}"
+    # shellcheck disable=SC2015  # `A && B || fail`: fail on either
+    [ -x "$QWEN4_REF_PY" ] && "$QWEN4_REF_PY" -c 'from mlx_lm.utils import MODEL_REMAPPING as M; assert M["qwen4_moe"]' \
+        2>/dev/null || fail "--toy: missing the Python with mlx-lm's qwen4_moe (CI_REF_PY_QWEN4; see ref/qwen4_ref.py)"
 }
 
 # Fidelity of the toys against mlx-lm (the project's rule for a new model against its external reference): mlx-lm's
@@ -140,6 +145,10 @@ ci_fidelity() {
     # normal limit. A run (n 64): 0.00026 / 0.00010 at 512 / 4K, top-1 differing only at mlx-lm margins < 0.06;
     # mlx-lm bf16 against fp32 0.0016 / 0.0011.
     fidelity lfm3 toy-lfm3 lfm3
+    # toy-qwen4-moe with qwen4_ref.py and its own Python (mlx-lm's qwen4_moe exists only on mlx-lm main, PR #2140) and
+    # the normal limit. A run (n 64): 0.00009 / 0.00171 at 512 / 4K (the 4K one with the QSA selecting: 3989 > 2048
+    # tokens), top-1 differing only at mlx-lm margins < 0.14.
+    REF_PY="$QWEN4_REF_PY" FID_PY_VERSIONS="" fidelity qwen4 toy-qwen4-moe qwen4
 }
 
 # Attention-only toys against mlx-lm fp32 with the engine's int8 KV emulated (ref/kv8_ref.py): the check

@@ -161,7 +161,7 @@ public struct BlockSpec: Sendable, Equatable {
     static func familyDefaults(_ b: inout BlockSpec, family: ModelFamily?, eps: Float, hidden: Double) {
         switch family {
         // LFM3: LFM2's x·w norms and QK-norm; its sandwich post-norms come from `use_sandwich_norm` (read).
-        case .qwen35, .qwen35Moe, .flashNext, .lfm2, .lfm3, nil: break
+        case .qwen35, .qwen35Moe, .flashNext, .qwen4Moe, .lfm2, .lfm3, nil: break
         case .granite, .gptOss, .nemotronH, .glm4MoeLite:
             b.qkNorm = nil
         case .gemma4:
@@ -194,7 +194,7 @@ public struct BlockSpec: Sendable, Equatable {
         // v_norm: only weightless (Gemma 4), which the prework kernels run (LAB_AT_VN).
         if let v = b.vNorm, v != .unit { out.append("v_norm with weight (\(v): only the weightless one runs)") }
         // GELU-tanh: `_gelu` instances of the gated FFN kernels (dense, --int8 and MoE); Flash-Next has its own.
-        if b.activation != .silu && family == .flashNext {
+        if b.activation != .silu && family?.hyperConnected == true {
             out.append("FFN activation \(b.activation) in Flash-Next (its kernels are SiLU only)")
         }
         // Norms, branch epilogue, embedding and logits pieces run in the skeleton of the Qwen/LFM2 families; Flash-Next
@@ -203,7 +203,9 @@ public struct BlockSpec: Sendable, Equatable {
         var t3 = b
         t3.activation = s.activation
         t3.qkvBias = s.qkvBias
-        if family == .flashNext && t3 != s { out.append("block norms, scales or biases in Flash-Next (its own hooks)") }
+        if family?.hyperConnected == true && t3 != s {
+            out.append("block norms, scales or biases in Flash-Next (its own hooks)")
+        }
         let other = Set(layerTypes).subtracting(ModelSpec.attentionLayerTypes).subtracting(["conv"])
         if b.needsBranchEpilogue && !other.isEmpty {
             out.append(
