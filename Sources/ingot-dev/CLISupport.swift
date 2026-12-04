@@ -84,6 +84,7 @@ func defaultPromptSet(_ cfg: ModelConfig) -> String {
     case .qwen35: return cfg.isMoE ? "prompts" : qwen35DensePromptSets[cfg.hiddenSize] ?? "prompts-q27"
     case .museGlimmer: return "prompts-muse"  // Muse Glimmer 30B: template clock pinned (--fixed-now)
     case .lfm3: return "prompts-lfm3"  // LFM3-1.7B
+    case .qwen4Moe: return "prompts-qwen4"  // Qwen4-35B-A3B (its tokenizer-compat template)
     default: return cfg.isMoE ? "prompts" : "prompts-q27"
     }
 }

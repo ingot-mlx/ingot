@@ -14,7 +14,7 @@
 #                            TOY_WRITE_GOLDEN=1 rewrites ref/golden/toy-*.json (only for deliberately changed tokens).
 #   scripts/ci.sh --real M   only the real models named in M (comma-separated tags of the table REAL_MODELS in
 #                            scripts/ci/real.sh: moe, dense, flash, lfm, granite, gemma4, gptoss, nemotron, glm, muse,
-#                            lfm3; all = every one), each with all its steps: gen --check (golden, and mlx-lm's greedy
+#                            lfm3, qwen4; all = every one), each with all its steps: gen --check (golden, and mlx-lm's greedy
 #                            for models without a drafter: the real fidelity), kvgrow on Flash-Next, reuse,
 #                            prefixcache (with ingot serve's defaults: INT8 prefill on the MoE models, exact on the dense
 #                            ones) and rowscheck on the Heretic. No toys and no swift test; of the static part only
@@ -27,11 +27,13 @@
 #
 # Every step is left with its duration in .build/ci/timings.txt (and the GPU tests, "suite NAME" and "kcase ID").
 # Variables: CI_MODEL_MOE, CI_MODEL_DENSE, CI_MODEL_FLASH, CI_MODEL_LFM, CI_MODEL_GRANITE, CI_MODEL_GEMMA4,
-# CI_MODEL_GPTOSS, CI_MODEL_NEMOTRON, CI_MODEL_GLM, CI_MODEL_MUSE and CI_MODEL_LFM3 (folders of the real models, one per
+# CI_MODEL_GPTOSS, CI_MODEL_NEMOTRON, CI_MODEL_GLM, CI_MODEL_MUSE, CI_MODEL_LFM3 and CI_MODEL_QWEN4 (folders of the real models, one per
 # family: Qwen3.6-35B-A3B, Qwen3.5-0.8B-4bit, Flash-Next, LFM2.5-8B-A1B-MLX-4bit, granite-4.1-3b-4bit,
 # gemma-4-e2b-it-4bit, gpt-oss-20b-MXFP4-Q8, NVIDIA-Nemotron-3-Nano-4B-4bit, GLM-4.7-Flash-4bit-h8,
-# Muse-Glimmer-30B-4bit and LFM3-1.7B-MLX-8bit; the golden is ref/golden/<folder name>.json; --real needs those it
+# Muse-Glimmer-30B-4bit, LFM3-1.7B-MLX-8bit and Qwen4-35B-A3B-4bit-text; the golden is ref/golden/<folder name>.json; --real needs those it
 # names, and a missing folder fails the CI with how to get it), CI_REF_PY (Python with mlx-lm for --toy; default ref/.venv/bin/python),
+# CI_REF_PY_QWEN4 (Python with mlx-lm's qwen4_moe for toy-qwen4-moe and the real Qwen4; default
+# ref/.venv-qwen4/bin/python, see ref/qwen4_ref.py),
 # CI_BASE (comparison branch used to decide whether --toy runs the KernelCase* suites; main), CI_KCASE=1 (always run
 # them), CI_GPU_WRAP (command prefix for the `swift build` of the static part, e.g. the one that reserves the GPU),
 # CI_NEG_SELFTEST=1 (negative-control self-test: runs them without the perturbation and the CI has to fail),

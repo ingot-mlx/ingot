@@ -609,6 +609,21 @@ extension DenseQ {
         }
     }
 
+    /// This 4-bit g64 matrix at 8 bits with the same weights (q·16 with the scale / 16, exact in bf16, as the mixed 4/8
+    /// concatenation): for kernels that only exist at 8 bits (Flash-Next's fused hyper-connections).
+    public func widened8(device: MTLDevice) throws -> DenseQ {
+        guard bits == 4, gs == 64, had == nil else {
+            throw SafetensorsError.format("widened8: \(bits) bits g\(gs) (4-bit g64 only)")
+        }
+        let w8 = device.makeBuffer(length: N * K, options: .storageModeShared)!
+        Self.widen4to8Words(UnsafeRawPointer(w.contents()), w8.contents(), sourceWords: N * K / 8)
+        let s8 = device.makeBuffer(length: s.length, options: .storageModeShared)!
+        let src = s.contents().bindMemory(to: UInt16.self, capacity: s.length / 2)
+        let dst = s8.contents().bindMemory(to: UInt16.self, capacity: s.length / 2)
+        for j in 0..<(s.length / 2) { dst[j] = floatToBF16(bf16ToFloat(src[j]) / 16) }
+        return DenseQ(w: w8, s: s8, b: b, N: N, K: K, bits: 8)
+    }
+
     /// An fp32 or bf16 matrix of the store quantized (affine, groups of 64) to `bits`.
     public static func quantize(store: SafetensorsStore, name: String, device: MTLDevice, bits: Int) throws -> DenseQ {
         let t = try store.info(name)

@@ -19,6 +19,7 @@ enum ToyArch: String, CaseIterable {
     case moe = "toy-qwen36-moe", dense = "toy-qwen38-dense", flash = "toy-flashnext", lfm = "toy-lfm2"
     case granite = "toy-granite", gemma4 = "toy-gemma4"
     case gptOss = "toy-gptoss", nemotron = "toy-nemotron", glm = "toy-glm", muse = "toy-muse", lfm3 = "toy-lfm3"
+    case qwen4 = "toy-qwen4-moe"
 
     /// Short name for `--arch`.
     var short: String {
@@ -34,6 +35,7 @@ enum ToyArch: String, CaseIterable {
         case .glm: "glm"
         case .muse: "muse"
         case .lfm3: "lfm3"
+        case .qwen4: "qwen4"
         }
     }
     /// Without a drafter: LFM2.5, toy-granite, toy-nemotron, toy-glm and toy-lfm3 (their families have none in the
@@ -41,7 +43,7 @@ enum ToyArch: String, CaseIterable {
     /// z-lab's for gpt-oss 20b (writeToyDrafterGptOss: heads of 64 with biases and YaRN; gpt-oss runs without a drafter
     /// by default, so ingot-dev gen takes it with --drafter). The drafter is written after the weights with its own seed,
     /// so the toy's weights do not depend on it.
-    var hasDrafter: Bool { ![.lfm, .granite, .nemotron, .glm, .lfm3].contains(self) }
+    var hasDrafter: Bool { ![.lfm, .granite, .nemotron, .glm, .lfm3, .qwen4].contains(self) }
 }
 
 /// Generator constants; the cuts against the real model are in IngotBench (`ToyCut`, Sources/IngotBench/ToyConfig.swift).
@@ -66,7 +68,7 @@ struct ToySpec {
     static func tok(_ qwenId: Int) -> Int { ToyTokenizer.id(qwen: qwenId, vocab: vocab) }
 }
 
-/// ingot-dev toymodels --out DIR [--arch moe,dense,flash,lfm,granite,gemma4,gptoss,nemotron,glm,muse,lfm3]
+/// ingot-dev toymodels --out DIR [--arch moe,dense,flash,lfm,granite,gemma4,gptoss,nemotron,glm,muse,lfm3,qwen4]
 /// [--seed 1] [--force]: writes (or reuses, if the generator stamp matches) the toy models in
 /// DIR/<architecture> and copies their prompts to ref/out/prompts-toy.
 @MainActor func cmdToyModels() throws {
@@ -115,6 +117,7 @@ struct ToySpec {
         case .glm: try writeToyGLM(dir, seed: seed, d)
         case .muse: try writeToyMuse(dir, seed: seed, d)
         case .lfm3: try writeToyLFM3(dir, seed: seed, d)
+        case .qwen4: try writeToyQwen4(dir, seed: seed, d)
         }
         if arch.hasDrafter {
             try fm.createDirectory(at: dir.appendingPathComponent("drafter"), withIntermediateDirectories: true)
@@ -162,6 +165,7 @@ func toyRealName(_ arch: ToyArch) -> String {
     case .glm: return "glm-4.7-flash"
     case .muse: return "muse-glimmer-30b"
     case .lfm3: return "lfm3-1.7b"
+    case .qwen4: return "qwen4-35b-a3b"
     }
 }
 
@@ -178,6 +182,7 @@ func toyDims(_ arch: ToyArch) throws -> ToyDims {
     case .glm: return ToyDims.glm(r)
     case .muse: return ToyDims.muse(r)
     case .lfm3: return ToyDims.lfm3(r)
+    case .qwen4: return ToyDims.qwen4Moe(r)
     }
 }
 

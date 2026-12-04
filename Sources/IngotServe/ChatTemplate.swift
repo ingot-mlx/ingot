@@ -39,7 +39,8 @@ public final class ChatTemplate: @unchecked Sendable {
         specials = sp
         source = src
         template = try Template(
-            Self.renameStrftimeNow(Self.applyWhitespaceControl(Self.stripGenerationTags(src))),
+            Self.renameCallIdentifiers(
+                Self.renameStrftimeNow(Self.applyWhitespaceControl(Self.stripGenerationTags(src)))),
             with: .init(lstripBlocks: true, trimBlocks: true))
     }
 
@@ -69,6 +70,66 @@ public final class ChatTemplate: @unchecked Sendable {
         guard let re = try? NSRegularExpression(pattern: #"\bstrftime_now(\s*\()"#) else { return s }
         return re.stringByReplacingMatches(
             in: s, range: NSRange(s.startIndex..., in: s), withTemplate: strftimeNowName + "$1")
+    }
+
+    /// `call` used as a name (Qwen4's `{%- for call in message.get('tool_calls') ... %}`): Jinja2 only reads it as a
+    /// keyword at the start of a `{% call %}` statement, swift-jinja 2.5.2 everywhere ("Expected identifier but found
+    /// call"). Inside `{% %}` and `{{ }}` tags and outside string literals, every `call` that is not that statement's
+    /// keyword becomes `__ingot_call`; text, strings (with their backslash escapes) and `{% call %}` blocks stay as
+    /// they are.
+    static func renameCallIdentifiers(_ s: String) -> String {
+        guard s.contains("call"), let word = try? NSRegularExpression(pattern: #"\bcall\b"#),
+            let tag = try? NSRegularExpression(pattern: #"\{[%{]-?(.*?)-?[%}]\}"#, options: .dotMatchesLineSeparators),
+            let stmt = try? NSRegularExpression(pattern: #"^\s*call\b"#)
+        else { return s }
+        let ns = s as NSString
+        var out = "", last = 0
+        for m in tag.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let body = m.range(at: 1)
+            out += ns.substring(with: NSRange(location: last, length: body.location - last))
+            var inner = ns.substring(with: body)
+            let keep = stmt.firstMatch(in: inner, range: NSRange(location: 0, length: (inner as NSString).length))
+            // Outside the string literals (even pieces when split by quotes); the statement's own `call` stays.
+            var pieces: [String] = []
+            var cur = "", quote: Character?, escaped = false
+            for ch in inner {
+                if let q = quote {
+                    cur.append(ch)
+                    if escaped {
+                        escaped = false
+                    } else if ch == "\\" {
+                        escaped = true
+                    } else if ch == q {
+                        pieces.append(cur); cur = ""; quote = nil
+                    }
+                } else if ch == "'" || ch == "\"" {
+                    pieces.append(cur); cur = String(ch); quote = ch
+                } else {
+                    cur.append(ch)
+                }
+            }
+            pieces.append(cur)
+            var first = true
+            inner = pieces.map { p in
+                defer { first = false }
+                if p.first == "'" || p.first == "\"" { return p }
+                var t = p
+                var skip = 0
+                if first, let k = keep {
+                    skip = k.range.location + k.range.length
+                }
+                let head = String(t.prefix(skip)), tail = String(t.dropFirst(skip))
+                t =
+                    head
+                    + word.stringByReplacingMatches(
+                        in: tail, range: NSRange(tail.startIndex..., in: tail), withTemplate: "__ingot_call")
+                return t
+            }.joined()
+            out += inner
+            last = body.location + body.length
+        }
+        out += ns.substring(from: last)
+        return out
     }
 
     /// `messages` and `tools` as JSON (keeping key order); extra `kwargs` (enable_thinking, ...).

@@ -61,7 +61,7 @@ extension ModelSpec {
             gaps.append("partial_rotary_factor per layer type (the kernels rotate \(shape.attnRot) dimensions in all)")
         }
         let scaled = ropeDicts.contains { RopeScaling.type($0) != "default" }
-        if scaled && family == .flashNext {
+        if scaled && family.hyperConnected {
             gaps.append("scaled RoPE in Flash-Next (FlashParts and the QSA indexer use θ only)")
         }
         return gaps
@@ -83,7 +83,7 @@ extension ModelSpec {
             // Window mask in pattn_i8 (prefill, verification and decode) over the linear KV.
             let w = (t["sliding_window"] as? NSNumber)?.intValue ?? 0
             if w <= 0 { out.append("sliding_attention without a positive sliding_window") }
-            if family == .flashNext { out.append("sliding_attention in Flash-Next (its attention is FlashParts)") }
+            if family.hyperConnected { out.append("sliding_attention in Flash-Next (its attention is FlashParts)") }
         }
         out += gemma4Gaps(cfg)
         out += quantModeGaps(cfg)
@@ -93,7 +93,8 @@ extension ModelSpec {
         if let st = t["softmax_type"] as? String, st != "learnable" && st != "vanilla" {
             out.append("softmax_type «\(st)»")
         }
-        if attnSinks(cfg) && family == .flashNext { out.append("attention sinks in Flash-Next (FlashParts)") }
+        if attnSinks(cfg) && family.hyperConnected { out.append("attention sinks in Flash-Next (FlashParts)") }
+        out += hyperConnectedGaps(t, family: family)
         if let mlp = t["mlp_layer_types"] as? [String], mlp.contains(where: { $0 != "sparse" }) {
             out.append("mlp_layer_types other than sparse")
         }
@@ -136,7 +137,7 @@ extension ModelSpec {
         out += routerPresenceGaps(cfg, family: family, router: router)
         guard let r = router else { return out }
         if r.scoring == .softmax && r.selectBias { out.append("selection bias with a softmax router") }
-        if family == .flashNext && (r.scoring != .softmax || r.scale != 1) {
+        if family.hyperConnected && (r.scoring != .softmax || r.scale != 1) {
             out.append("Flash-Next with a sigmoid or scaled router (its kernels are FlashParts)")
         }
         // norm_topk_prob = false (weights of the full softmax or the sigmoid p, without renormalizing the top-k): no
@@ -152,7 +153,7 @@ extension ModelSpec {
                 "shared expert of \(r.sharedInter) (an intermediate size multiple of 64 is needed: "
                     + "shared_expert_intermediate_size o n_shared_experts)")
         }
-        if family == .flashNext && r.sharedInter != r.inter {
+        if family.hyperConnected && r.sharedInter != r.inter {
             out.append(
                 "Flash-Next with shared expert of \(r.sharedInter) vs experts of \(r.inter) (FN_I is a single value)")
         }
@@ -168,10 +169,29 @@ extension ModelSpec {
         // down (moe_down2) in tiles of 128 columns, the last one shifted back to end at hidden when it is not a multiple
         // of 128 (LAB_MOE_H64, gpt-oss's 2880). KernelCaseTests moe-shared checks hidden 2816 (Gemma 4: 22 × 128) and
         // moe-gptoss hidden 576 and 2880.
-        if family != .flashNext && (shape.hidden % 64 != 0 || shape.hidden < 128) {
+        if !family.hyperConnected && (shape.hidden % 64 != 0 || shape.hidden < 128) {
             out.append(
                 "MoE with hidden \(shape.hidden) (a multiple of 64 and at least 128 is needed: the prefill MoE down runs "
                     + "in tiles of 128 hidden columns)")
+        }
+        return out
+    }
+
+    /// Flash-Next's architecture (FlashParts, zf_flashnext.metal, zg_qsa.metal): what its kernels fix at compile time
+    /// besides the ModelDims macros. Qwen3.8-Flash-Next and Qwen4-35B-A3B have these values.
+    static func hyperConnectedGaps(_ t: [String: Any], family: ModelFamily) -> [String] {
+        guard family.hyperConnected else { return [] }
+        func int(_ k: String) -> Int? { (t[k] as? NSNumber)?.intValue }
+        var out: [String] = []
+        let fixed: [(String, Int)] = [
+            ("hc_count", 4), ("ngram_size", 3), ("ple_conv_kernel_size", 4), ("indexer_n_heads", 4),
+            ("indexer_head_dim", 128), ("indexer_kv_heads", 1), ("indexer_budget", 2048), ("indexer_compress_ratio", 4),
+        ]
+        for (k, v) in fixed where int(k).map({ $0 != v }) ?? false {
+            out.append("\(k) \(int(k)!) (the Flash-Next kernels assume \(v))")
+        }
+        if let ids = t["ple_layer_ids"] as? [NSNumber], ids.count != 1 {
+            out.append("\(ids.count) PLE layers (one is supported)")
         }
         return out
     }

@@ -205,6 +205,8 @@ public struct ModelDims: Sendable, Hashable {
     public var moeRScale: Float = 1, moeEps: Float = 0
     /// Flash-Next: hyper-connection streams, PLE heads (all and the 2-gram ones) and width of its embedding.
     public var hcS = 4, pleH = 16, pleHPN = 8, pleDim = 2560
+    /// Group of the 4-bit PLE table rows: 32 in our Flash-Next format, the checkpoint's in Qwen4 MoE's MLX form (64).
+    public var pleG = 32
     /// Dimensions rotated by the attention RoPE (head_dim · partial_rotary_factor; LFM2, the whole head).
     public var attnRot = 64
     /// GDN k heads and their dimension (the kernels assume 16 × 128: only checked).
@@ -326,13 +328,15 @@ public struct ModelDims: Sendable, Hashable {
         let quants = [cfg.quantDefault].compactMap { $0 } + cfg.quantOverrides.values
         quantG32 = quants.contains { $0.groupSize == 32 && $0.mode == "affine" }
         moeMXFP4 = cfg.isMoE && quants.contains { $0.mode == "mxfp4" }
-        gdnSigmoid = cfg.family == .flashNext && (cfg.text["output_gate_type"] as? String ?? "sigmoid") == "sigmoid"
-        if cfg.family == .flashNext {
+        let hyper = cfg.family?.hyperConnected == true
+        gdnSigmoid = hyper && (cfg.text["output_gate_type"] as? String ?? "sigmoid") == "sigmoid"
+        if hyper {
             func int(_ k: String) -> Int? { (cfg.text[k] as? NSNumber)?.intValue }
             hcS = int("hc_count") ?? 4
             pleHPN = int("heads_per_ngram") ?? 8
             pleH = pleHPN * ((int("ngram_size") ?? 3) - 1)
             pleDim = int("ple_embed_dim") ?? 2560
+            if cfg.family == .qwen4Moe { pleG = cfg.quantDefault?.groupSize ?? 64 }
         }
     }
     /// Macros the kernels are compiled with (aa_dims.metal).
@@ -354,6 +358,7 @@ public struct ModelDims: Sendable, Hashable {
             m["LAB_GDN_DV"] = NSNumber(value: gdnDV)
         }
         if quantG32 { m["LAB_G32"] = NSNumber(value: 1) }
+        if pleG != 32 { m["LAB_PLE_G"] = NSNumber(value: pleG) }
         if convL != 3 { m["LAB_SC_L"] = NSNumber(value: convL) }
         if attnSWA { m["LAB_AT_SWA"] = NSNumber(value: 1) }
         if attnSinks { m["LAB_AT_SINKS"] = NSNumber(value: 1) }

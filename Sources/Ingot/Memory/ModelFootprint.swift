@@ -43,6 +43,11 @@ public struct FamilyCalibration: Sendable, Equatable {
     public static let flashNext = FamilyCalibration(
         fixedBytes: 700_000_000, perChunkRowBytes: 800_000, measured: false,
         source: "estimated from the code (FlashParts), unmeasured")
+    /// Qwen4 MoE (FlashParts over the MLX form): Flash-Next's buffers at hidden 2048 and top-8. Estimated from the
+    /// code like Flash-Next's, unmeasured.
+    public static let qwen4Moe = FamilyCalibration(
+        fixedBytes: 600_000_000, perChunkRowBytes: 650_000, measured: false,
+        source: "estimated from the code (FlashParts at hidden 2048), unmeasured")
     /// gpt-oss (20b MXFP4-Q8): measured on the M6 like Qwen3.6 (`ingot serve --prefix-disk 0 --snapshots 0
     /// --prefix-cache-gb 0 --max-ctx 32768`): with 2048 chunks, 13.06 GB = weights 12.06 + KV 0.47 + 0.53; with 1024
     /// chunks, 0.18 GB less -> ~180 KB per row and 0.18 GB fixed (at 131072, 14.34 GB, as predicted).
@@ -216,7 +221,7 @@ public struct ModelFootprint: Sendable, Equatable {
         // and x | B | C).
         let gdnState = dims.gdnHV * dims.gdnDV * dims.gdnDK * 4 + 3 * dims.gdnConvDim * 4
         let cal = calibration ?? (cfg.family.map(FamilyCalibration.forFamily) ?? .unknown)
-        let flash = cfg.family == .flashNext
+        let flash = cfg.family?.hyperConnected == true
         var dBytes: Int?
         var dSnap = 0
         var capsRow = 0
@@ -257,7 +262,7 @@ public struct ModelFootprint: Sendable, Equatable {
             snapshotDrafterBytes: dSnap, calibration: cal)
         windowLayers = windowed
         window = spec?.windows.max() ?? 0
-        if flash, let blk = cfg.raw["ingot"] as? [String: Any],
+        if cfg.family == .flashNext, let blk = cfg.raw["ingot"] as? [String: Any],
             let ex = blk["experts"] as? [String: Any], let R = (ex["record_bytes"] as? NSNumber)?.intValue,
             let E = (ex["experts"] as? NSNumber)?.intValue, let L = (ex["layers"] as? NSNumber)?.intValue
         {
@@ -280,11 +285,50 @@ public struct ModelFootprint: Sendable, Equatable {
                 as? [String: Any]
             db = try Self.drafterWeightBytes(tensors: Self.headerTensors(directory: dd))
         }
-        let gates = cfg.family == .lfm3 ? Self.repeatedGateBytes(try Self.headerTensors(directory: directory), cfg) : 0
+        let tensors = try Self.headerTensors(directory: directory)
+        let gates = cfg.family == .lfm3 ? Self.repeatedGateBytes(tensors, cfg) : 0
+        let q4 = cfg.family == .qwen4Moe ? Self.qwen4MoeAdjust(tensors) : (offDevice: 0, extra: 0, largest: 0)
         self.init(
-            name: name ?? directory.lastPathComponent, config: cfg, weightBytes: w.total + gates,
-            largestTensorBytes: w.largest, drafterConfig: dc, drafterWeightBytes: db)
-        streamable = try Self.streamableExperts(cfg, tensors: Self.headerTensors(directory: directory))
+            name: name ?? directory.lastPathComponent, config: cfg,
+            weightBytes: w.total + gates - q4.offDevice + q4.extra,
+            largestTensorBytes: cfg.family == .qwen4Moe ? q4.largest : w.largest, drafterConfig: dc,
+            drafterWeightBytes: db)
+        streamable = Self.streamableExperts(cfg, tensors: tensors)
+        if cfg.family == .qwen4Moe, var st = streamable {
+            // Qwen4 MoE always reads its experts through ExpertStream (FlashParts), like Flash-Next: the expert cache
+            // takes what is left (all of them, if they fit). The n-gram tables stay on the SSD behind the PLE row cache.
+            weightBytes -= st.totalBytes
+            // A cache that holds them all also holds the prefill's pass-through ring (one layer's experts), or every
+            // prefill reads that many again from the SSD.
+            st.totalBytes += (cfg.numExperts ?? 0) * st.recordBytes
+            st.cpuCacheBytes = EngineOptions().pleCacheBytes
+            st.fixedGroupBytes = 0
+            streamed = st
+            streamable = nil
+        }
+    }
+
+    /// Qwen4 MoE in its MLX form: the n-gram PLE tables (`ple_embedding.ngram_embedding.*`, ~11.5 GB at 4 bits) never
+    /// reach the GPU (FlashPLERows reads their rows from the SSD into a CPU cache), and the 4-bit hyper-connection
+    /// matrices are loaded as 8-bit (FlashParts.hc: the same weights, one more byte per two weights). The largest
+    /// tensor the GPU gets is then the largest of the rest.
+    static func qwen4MoeAdjust(_ tensors: [(name: String, shape: [Int], bytes: Int)]) -> (
+        offDevice: Int, extra: Int, largest: Int
+    ) {
+        var off = 0, extra = 0, largest = 0
+        for t in tensors where !SafetensorsStore.isSkipped(t.name) {
+            if t.name.contains(".ple_embedding.ngram_embedding.") {
+                off += t.bytes
+                continue
+            }
+            if t.name.contains("hyper_connection") && t.name.contains("input_mix_weight_")
+                && t.name.hasSuffix(".weight")
+            {
+                extra += t.bytes
+            }
+            largest = max(largest, t.bytes)
+        }
+        return (off, extra, largest)
     }
 
     /// The experts `ExpertStream` can read from the SSD (MLX `switch_mlp` layout, no dense FFN layers, one size per

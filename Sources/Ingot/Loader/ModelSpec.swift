@@ -13,6 +13,10 @@ public enum ModelFamily: String, Sendable, CaseIterable {
     case qwen35Moe
     /// Qwen3.8-Flash-Next in our format (hyper-connections, PLE, QSA, Q2 experts from experts.bin).
     case flashNext
+    /// Qwen4 MoE (qwen4_moe: Qwen4-35B-A3B) in its MLX form: Flash-Next's architecture (hyper-connections, n-gram
+    /// PLE, QSA) with MLX 4-bit experts read from the safetensors, the bf16 router and the n-gram tables read from
+    /// the safetensors by rows (FlashParts with `FlashNextFormat.Kind.mlx`).
+    case qwen4Moe
     /// LFM2 / LFM2.5 (lfm2_moe): short convolution, attention without gate, MoE with sigmoid router.
     case lfm2
     /// Granite dense (granite: Granite 4.1/4.2): attention only (GQA without gate, full RoPE, no QK-norm, head of
@@ -56,6 +60,7 @@ public enum ModelFamily: String, Sendable, CaseIterable {
         if textType.hasPrefix("qwen3_5_moe") { return .qwen35Moe }
         if textType.hasPrefix("qwen3_5") || rawType == "prism_hadamard_qwen35" { return .qwen35 }
         if textType.hasPrefix("qwen4_exp") { return .flashNext }
+        if textType.hasPrefix("qwen4_moe") { return .qwen4Moe }
         if textType == "lfm3" { return .lfm3 }
         if textType.hasPrefix("lfm2") { return .lfm2 }
         if textType == "granite" { return .granite }
@@ -78,6 +83,10 @@ public enum ModelFamily: String, Sendable, CaseIterable {
     /// Name of the family in the row calibration files (`Calibration/rows-<name>.json`).
     public var calibrationName: String { traits.calibrationName }
 
+    /// Flash-Next's architecture (hyper-connections, PLE and QSA through FlashParts): Qwen3.8-Flash-Next in our format
+    /// and Qwen4 MoE in its MLX form.
+    public var hyperConnected: Bool { self == .flashNext || self == .qwen4Moe }
+
     /// What the family decides by itself: one row per family (the defaults are those of most families).
     var traits: FamilyTraits {
         switch self {
@@ -95,6 +104,11 @@ public enum ModelFamily: String, Sendable, CaseIterable {
                 calibrationName: "qwen4_exp", names: .qwen, calibration: .flashNext,
                 defaultDrafter: "incoai/Qwen3.8-Flash-Next-DFlash2", expertLayout: .ingotRecords, int8Experts: true,
                 attnGated: true, moeRouter: true, sharedExpert: .gated, smallWeightsF32: true)
+        // Qwen4 MoE: no drafter of its own yet; the experts in the MLX switch_mlp layout (ExpertStream packs them).
+        case .qwen4Moe:
+            FamilyTraits(
+                calibrationName: "qwen4_moe", names: .qwen, calibration: .qwen4Moe, expertLayout: .mlxSwitchMLP,
+                attnGated: true, moeRouter: true, sharedExpert: .gated, partialRotary: 0.25)
         case .lfm2:
             FamilyTraits(
                 calibrationName: "lfm2_moe", names: .lfm2, calibration: .lfm2, moeRouter: true, sigmoidRouter: true,

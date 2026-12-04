@@ -28,8 +28,11 @@ public final class ExpertStream: @unchecked Sendable {
     public let slots: Int
     /// Slots managed by ARC (the first Z are the prefill pass-through area: a ring).
     public let cacheSlots: Int
-    /// 9 buffers [slots, …]: gate (w, s, b), up (w, s, b), down (w, s, b).
+    /// 9 buffers [slots, …]: gate (w, s, b), up (w, s, b), down (w, s, b); with `packed`, one buffer of records.
     public let arenas: [MTLBuffer]
+    /// Packed layout (Qwen4 MoE's MLX experts for FlashParts): one record per slot with chunk i at `packed[i]`, in
+    /// `arenas[0]`; nil = one arena per chunk.
+    public let packed: [Int]?
     /// [numLayers, experts] uint32: slot of each expert (only valid for the resident ones).
     public let smap: MTLBuffer
     /// [numLayers, experts] uint32: slot of each cached expert that is already read, or 0xffffffff. The GPU reads it
@@ -243,6 +246,54 @@ public final class ExpertStream: @unchecked Sendable {
             prefetchK: prefetchK, predStride: E)
     }
 
+    /// Qwen4 MoE's MLX experts for FlashParts: the 9 chunks of `switch_mlp` (as the Qwen3.6 MoE) read into one record
+    /// per slot (`fmt.pieces`, in record order).
+    public convenience init(
+        ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, packed fmt: FlashNextFormat, bytes: Int,
+        prefetchK: Int = 4, predStride: Int
+    ) throws {
+        var fds: [Int32] = []
+        for f in store.files {
+            let fd = open(f.path, O_RDONLY)
+            guard fd >= 0 else { throw SafetensorsError.io("cannot open \(f.path)") }
+            _ = fcntl(fd, F_NOCACHE, 1)
+            fds.append(fd)
+        }
+        let E = fmt.experts
+        var src: [[(Int32, Int)]] = []
+        for l in 0..<cfg.numLayers {
+            let pre = try store.layerPrefix(l) + "mlp.switch_mlp."
+            src.append(
+                try fmt.pieces.map { p in
+                    let t = try store.info(pre + p.name)
+                    guard t.byteCount == p.bytes * E else {
+                        throw SafetensorsError.format("SSD streaming: \(t.name) differs from layer 0")
+                    }
+                    return (fds[t.shard], t.fileOffset)
+                })
+        }
+        var offs: [Int] = []
+        var acc = 0
+        for p in fmt.pieces { offs.append(acc); acc += p.bytes }
+        try self.init(
+            ctx: ctx, experts: E, topk: cfg.expertsPerToken ?? 8, layers: cfg.numLayers, src: src,
+            pieceBytes: fmt.pieces.map(\.bytes), fds: fds, bytes: bytes, prefetchK: prefetchK, predStride: predStride,
+            packed: offs)
+    }
+
+    /// Qwen4 MoE's expert cache: with no cache set (ingot-dev, the toys), every expert plus the prefill ring; with one
+    /// (the plan's or `--expert-cache-gb`), exactly that. Exact by default, like the Qwen3.6 MoE's SSD experts: no lossy
+    /// skipping (`skipRank` stays nil; unmeasured here).
+    static func qwen4(
+        ctx: MetalContext, store: SafetensorsStore, config cfg: ModelConfig, parts fp: FlashParts,
+        options: EngineOptions
+    ) throws -> ExpertStream {
+        let bytes = options.expertCacheBytes ?? (cfg.numLayers + 1) * fp.E * fp.fmt.recordBytes
+        return try ExpertStream(
+            ctx: ctx, store: store, config: cfg, packed: fp.fmt, bytes: bytes, prefetchK: options.expertPrefetch ?? 6,
+            predStride: fp.routerN)
+    }
+
     /// Flash-Next (scripts/flashnext): a single record per expert in experts.bin ([layer][expert], 16 KiB-aligned):
     /// one chunk of `fmt.recordBytes` at offset (layer·E + e)·record.
     public convenience init(
@@ -260,8 +311,9 @@ public final class ExpertStream: @unchecked Sendable {
 
     init(
         ctx: MetalContext, experts E: Int, topk K: Int, layers numLayers: Int, src: [[(fd: Int32, off: Int)]],
-        pieceBytes pb: [Int], fds: [Int32], bytes: Int, prefetchK: Int, predStride: Int
+        pieceBytes pb: [Int], fds: [Int32], bytes: Int, prefetchK: Int, predStride: Int, packed: [Int]? = nil
     ) throws {
+        self.packed = packed
         self.ctx = ctx
         experts = E; topk = K; self.numLayers = numLayers
         self.prefetchK = prefetchK
@@ -272,10 +324,11 @@ public final class ExpertStream: @unchecked Sendable {
         expertBytes = pb.reduce(0, +)
         // Chunks need not be multiples of 16 KiB: each read covers the 16 KiB-aligned span that contains the chunk
         // (readPieceSync, readCoalesced), so a small chunk (the 4 KiB scales of toy-qwen36-moe) only reads more bytes.
-        let ns = min(bytes / pb.reduce(0, +), numLayers * E)
-        slots = ns
         // Prefill pass-through area: the experts of one layer (a fixed ring of 384 lost on decode).
         let Z = E
+        // At most every expert plus the ring (a cache that holds them all misses nothing in decode).
+        let ns = min(bytes / pb.reduce(0, +), numLayers * E + Z)
+        slots = ns
         // The cache must be able to hold at once the experts of one layer (≤ 16 rows × top-k) and the read-ahead ones of
         // the next.
         guard ns >= Z + E else {
@@ -283,7 +336,7 @@ public final class ExpertStream: @unchecked Sendable {
         }
         cacheSlots = ns - Z
         let dev = ctx.device
-        arenas = try pb.map { b in
+        arenas = try (packed != nil ? [pb.reduce(0, +)] : pb).map { b in
             guard let buf = dev.makeBuffer(length: b * ns, options: .storageModeShared) else {
                 throw SafetensorsError.io("SSD expert streaming: cannot create the store (\(b * ns) bytes)")
             }
@@ -335,6 +388,12 @@ public final class ExpertStream: @unchecked Sendable {
     }
 
     public var arenaBytes: Int { expertBytes * slots }
+
+    /// Where chunk `i` of the expert in slot `s` goes.
+    @inline(__always) func pieceDst(_ i: Int, slot s: Int) -> UnsafeMutableRawPointer {
+        if let p = packed { return arenas[0].contents() + s * expertBytes + p[i] }
+        return arenas[i].contents() + s * pieceBytes[i]
+    }
 
     /// One line with the counters since the last `resetStats`.
     public func summary(rounds: Int) -> String {

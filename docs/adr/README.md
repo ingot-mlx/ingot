@@ -12,3 +12,4 @@ it costs. A record is not edited when the decision changes: a new one supersedes
 | [0005](0005-exact-speculative-decoding-with-dflash2-and-gpu-chosen-rows.md) | Exact DFlash2 speculation, with verification rows chosen on the GPU from the drafter only and row-invariant kernels. |
 | [0006](0006-weights-mlx-safetensors-no-gguf-flash-next-format-and-ssd-experts.md) | MLX safetensors only, never GGUF; Flash-Next in its own lossless format; experts can be read from the SSD. |
 | [0007](0007-ingot-serve-openai-compatible-with-exact-prefix-cache.md) | `ingot serve` speaks the OpenAI chat API and resumes from an exact prefix cache. |
+| [0008](0008-qwen4-moe-from-mlx-safetensors-with-n-gram-tables-on-the-ssd.md) | Qwen4 MoE runs Flash-Next's architecture from its MLX safetensors, with the n-gram tables read from the SSD. |

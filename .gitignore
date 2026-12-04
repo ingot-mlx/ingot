@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 ref/.venv/
+ref/.venv-qwen4/
 ref/out/
 *.npy
 .DS_Store

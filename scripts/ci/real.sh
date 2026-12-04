@@ -17,6 +17,7 @@ REAL_MODELS=(
     "glm      CI_MODEL_GLM      prompts-glm        gen,reuse,prefix"
     "muse     CI_MODEL_MUSE     prompts-muse       gen,reuse,prefix"
     "lfm3     CI_MODEL_LFM3     prompts-lfm3       gen,reuse,prefix"
+    "qwen4    CI_MODEL_QWEN4    prompts-qwen4      gen,reuse,prefix"
 )
 # real_field TAG N: field N (1-4) of TAG's line of the table (empty if TAG is not there).
 real_field() {
