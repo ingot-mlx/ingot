@@ -21,6 +21,15 @@ import Testing
     static var q36: [String: Any] { drafter(hidden: 2048, targets: [1, 6, 11, 16, 22, 27, 32, 37], layers: 40) }
     static var q27: [String: Any] { drafter(hidden: 5120, targets: [5, 19, 33, 47, 61], layers: 64) }
     static var flash: [String: Any] { drafter(hidden: 2560, targets: [5, 15, 25, 35, 45], layers: 48) }
+    /// RadixArk/Qwen4-35B-A3B-Dflash2: 16/2 heads of 128, causal block, no `num_target_layers` (null in its config).
+    static var qwen4: [String: Any] {
+        var d = drafter(hidden: 2048, targets: [19, 23, 27, 31, 35], layers: 40)
+        d["num_attention_heads"] = 16
+        d["num_key_value_heads"] = 2
+        d["is_causal"] = true
+        d.removeValue(forKey: "num_target_layers")
+        return d
+    }
 
     static func real(_ name: String) throws -> [String: Any] { try ToyReal.load(name, root: ModelSpecTests.repo).json }
     static func dims(_ name: String) throws -> (hidden: Int, layers: Int) {
@@ -36,6 +45,14 @@ import Testing
         #expect(try check(Self.q36, "qwen3.6-35b-a3b") == nil)
         #expect(try check(Self.q27, "qwen3.8-27b") == nil)
         #expect(try check(Self.flash, "qwen3.8-flash-next") == nil)
+        #expect(try check(Self.qwen4, "qwen4-35b-a3b") == nil)
+        // 16 q heads fit only over 2 KV heads (the `_kv2` kernels), 2 KV heads only under 16 q heads.
+        var q4heads = Self.qwen4
+        q4heads["num_key_value_heads"] = 4
+        #expect(try check(q4heads, "qwen4-35b-a3b")?.hasPrefix("heads 16/4") == true)
+        q4heads["num_key_value_heads"] = 2
+        q4heads["num_attention_heads"] = 32
+        #expect(try check(q4heads, "qwen4-35b-a3b")?.hasPrefix("heads 32/2") == true)
         #expect(try check(Self.q36, "qwen3.8-27b") == "hidden 2048 vs 5120")
         #expect(try check(Self.q36, "qwen3.5-0.8b") == "hidden 2048 vs 1024")
         // Same hidden as the 2B: it would pass the old guard and capture layers that do not exist.
@@ -198,6 +215,23 @@ import Testing
                 locate: { $0 == ossName ? ossDir : try locate($0) }, log: { _ in }) == ossDir)
         #expect(try resolve(oss20, option: "none") == nil)
         #expect(try resolve(oss120) == nil)
+        // Qwen4 MoE: RadixArk's DFlash2 by default on Qwen4-35B-A3B (hidden 2048, 40 layers), an error that says how
+        // to download it if it is missing from the cache.
+        let q4 = try t.dir("q4", try Self.real("qwen4-35b-a3b"))
+        let q4Name = "RadixArk/Qwen4-35B-A3B-Dflash2"
+        let q4Dir = try t.dir("hf-qwen4", Self.qwen4)
+        #expect(try ModelConfig(directory: q4).spec?.defaultDrafter == q4Name)
+        do {
+            _ = try resolve(q4)
+            Issue.record("a missing default drafter must be a load error")
+        } catch {
+            #expect("\(error)".contains("hf download \(q4Name)"))
+        }
+        #expect(
+            try DFlash2Drafter.resolve(
+                modelDir: q4, config: try ModelConfig(directory: q4), option: nil, toyPack: true,
+                locate: { $0 == q4Name ? q4Dir : try locate($0) }, log: { _ in }) == q4Dir)
+        #expect(try resolve(q4, option: "none") == nil)
         // A drafter missing from the cache is still an error (ingot plan and ingot info go without it: plannedDrafterDir).
         let lost = try t.dir("lost", try Self.real("qwen3.6-35b-a3b"))
         #expect(throws: SafetensorsError.self) {

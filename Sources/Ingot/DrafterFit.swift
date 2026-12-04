@@ -13,7 +13,7 @@ extension DFlash2Drafter {
     /// Why the drafter with config `config` (its config.json) does not fit a model with `hidden` and `layers`, or nil if
     /// it fits: hidden size, target layers inside the model, `num_target_layers` (if present) equal to the model's
     /// layers, and the shape the kernels support (32 q / 8 KV heads of 128, or 64/8 of 64 with optional attention
-    /// biases and YaRN; with `v1` known, the DFlash2 block, window, conv and selector). `layers` nil skips the layer
+    /// biases and YaRN, or 16/2 of 128; with `v1` known, the DFlash2 block, window, conv and selector). `layers` nil skips the layer
     /// checks; `v1` nil skips the DFlash2 shape check.
     public static func mismatch(config cj: [String: Any], hidden: Int, layers: Int?, v1: Bool?) -> String? {
         func int(_ d: [String: Any]?, _ k: String) -> Int? { (d?[k] as? NSNumber)?.intValue }
@@ -29,8 +29,10 @@ extension DFlash2Drafter {
             if let n = int(cj, "num_target_layers"), n != layers { return "num_target_layers \(n) vs \(layers)" }
         }
         let hd = int(cj, "head_dim") ?? 128, qh = int(cj, "num_attention_heads") ?? 0
-        guard (hd == 128 && qh == 32 || hd == 64 && qh == 64) && int(cj, "num_key_value_heads") == 8 else {
-            return "heads \(qh)/\(int(cj, "num_key_value_heads") ?? 0) of \(hd) (32/8 of 128 or 64/8 of 64 supported)"
+        let kvh = int(cj, "num_key_value_heads") ?? 0
+        guard hd == 128 && qh == 32 && kvh == 8 || hd == 64 && qh == 64 && kvh == 8 || hd == 128 && qh == 16 && kvh == 2
+        else {
+            return "heads \(qh)/\(kvh) of \(hd) (32/8 or 16/2 of 128, or 64/8 of 64 supported)"
         }
         // The head-64 kernels (gpt-oss's) take the q/k/v/o biases and a scaled RoPE; the head-128 ones neither.
         let scaled: Bool

@@ -71,7 +71,7 @@ extension HybridModel {
             }
             if let dr = drafter, let j = dr.targetLayers.firstIndex(of: i) {
                 e = flashCut(v, e, "capture", i)
-                try encodeCapture(e, resid: h, caps: dr.caps, width: dr.ctxWidth, slot: j, rows: B)
+                try encodeCapture(e, resid: h, caps: dr.caps, width: dr.ctxWidth, slot: j, rows: B, layer: i)
             }
             if debugStopAfter == i { break }
         }
@@ -252,13 +252,14 @@ extension HybridModel {
         }
     }
 
-    /// Drafter capture hook: `rows` rows of the residual stream `resid` (Flash-Next: the mean of its
-    /// current streams) into slot `slot` of `caps` (rows of `width`: DFlash2Drafter.ctxWidth).
+    /// Drafter capture hook after layer `layer`: `rows` rows of the residual stream `resid` (Flash-Next and Qwen4 MoE:
+    /// FlashParts.encodeCapture) into slot `slot` of `caps` (rows of `width`: DFlash2Drafter.ctxWidth).
     func encodeCapture(
-        _ e: MTLComputeCommandEncoder, resid: MTLBuffer, caps: MTLBuffer, width: Int, slot j: Int, rows: Int
+        _ e: MTLComputeCommandEncoder, resid: MTLBuffer, caps: MTLBuffer, width: Int, slot j: Int, rows: Int,
+        layer: Int
     ) throws {
         if let fn {
-            try fn.encodeCapture(e, caps: caps, width: width, slot: j, rows: rows)
+            try fn.encodeCapture(e, caps: caps, width: width, slot: j, rows: rows, layer: layer)
         } else {
             try capture(e, resid, into: caps, width: width, slot: j, rows: rows)
         }

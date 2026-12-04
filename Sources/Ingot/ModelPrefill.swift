@@ -122,7 +122,8 @@ extension HybridModel {
                 }
                 if let dr = parts[c].drafter, let j = dr.targetLayers.firstIndex(of: i), let cbuf = capsOf[c] {
                     try tseg(tl, e, "capture") {
-                        try encodeCapture($0, resid: ph, caps: cbuf, width: dr.ctxWidth, slot: j, rows: g.Ms[c])
+                        try encodeCapture(
+                            $0, resid: ph, caps: cbuf, width: dr.ctxWidth, slot: j, rows: g.Ms[c], layer: i)
                     }
                 }
             }

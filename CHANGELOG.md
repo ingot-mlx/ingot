@@ -12,7 +12,11 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   generation in `ingot serve`, `ingot run` and `ingot plan`. It runs Flash-Next's architecture (hyper-connections,
   n-gram embeddings, sparse attention) from the MLX weights as they are: the experts go through the expert cache (all
   of them in memory on a 32 GB Mac when they fit) and the 11.5 GB of n-gram tables stay on the SSD behind a 0.5 GB
-  CPU row cache. No drafter yet; images, video and the MTP head are not supported.
+  CPU row cache. Images, video and the MTP head are not supported.
+- Speculative decoding for Qwen4-35B-A3B with `RadixArk/Qwen4-35B-A3B-Dflash2` as its default drafter (download it
+  with `hf download RadixArk/Qwen4-35B-A3B-Dflash2`, or run with `--drafter none`). Same tokens as without it; on a
+  32 GB M6 decode goes from 50-54 to 77-90 tok/s (chat, 4K and 32K prompts). DFlash2 drafters with 16 query and 2 KV
+  heads and a causal block are now supported.
 
 ## [0.1.2] - 2026-11-03
 

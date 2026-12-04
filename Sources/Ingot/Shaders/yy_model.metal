@@ -237,6 +237,7 @@ struct DAttnParams {
     uint block;   // rows of the block: 8 or 16 (query rows per KV head: 4 · block)
     uint win;     // context window of the layer (ring of `win` positions, then the block's slots)
     uint slots;   // slots of the layer's ring: win + up to 16 of block, to a multiple of 32
+    uint causal;  // 1: row t of the block sees block rows 0...t only (a drafter with `is_causal`), 0: all of them
 };
 
 // Per-head RMSNorm (HD) with weight + RoPE (non-interleaved halves over the whole head) in a threadgroup of HD threads
@@ -266,35 +267,34 @@ inline float dnorm_rope(float x, uint d, const device bfloat* nw, float pos, flo
     else return r;
 }
 
-// Shapes of the drafter attention: head dim HD and QH q heads over DF_KVH KV heads (G = QH / DF_KVH per KV head, so
-// QH · HD = 4096 in both instances). 128: 32/8, no biases, θ RoPE (Qwen3.6, Gemma 4). 64: 64/8 with q/k/v biases
-// (added before q/k_norm, as the reference's q_norm(q_proj(x))) and the RoPE table (gpt-oss's, YaRN).
-constant constexpr uint DF_KVH = 8;
+// Shapes of the drafter attention: head dim HD and QH q heads over KVH KV heads (G = QH / KVH per KV head). 128: 32/8,
+// no biases, θ RoPE (Qwen3.6, Gemma 4). 64: 64/8 with q/k/v biases (added before q/k_norm, as the reference's
+// q_norm(q_proj(x))) and the RoPE table (gpt-oss's, YaRN). 128 with 16/2 (Qwen4-35B-A3B's).
 
-// Block: q (QH heads), k (8) and v (8) of the L = block rows. Grid (QH + 16, L), HD threads.
-template <uint HD, uint QH, bool BR>
+// Block: q (QH heads), k (KVH) and v (KVH) of the L = block rows. Grid (QH + 2 · KVH, L), HD threads.
+template <uint HD, uint QH, bool BR, uint KVH>
 [[kernel]] void dattn_prework(const device float*  qkv  [[buffer(0)]],   // [L, (QH + 16) · HD]
                               const device bfloat* qnw  [[buffer(1)]],
                               const device bfloat* knw  [[buffer(2)]],
-                              device half*         q    [[buffer(3)]],   // [8, G·block (m = row·G + h), HD]
-                              device half*         kc   [[buffer(4)]],   // [8, slots, HD]
-                              device half*         vt   [[buffer(5)]],   // [8, HD, slots]
+                              device half*         q    [[buffer(3)]],   // [KVH, G·block (m = row·G + h), HD]
+                              device half*         kc   [[buffer(4)]],   // [KVH, slots, HD]
+                              device half*         vt   [[buffer(5)]],   // [KVH, HD, slots]
                               constant DAttnParams& p   [[buffer(6)]],
                               const device uint*   st   [[buffer(7)]],
-                              const device bfloat* bias [[buffer(8)]],   // BR: [(QH + 16) · HD] (q | k | v)
+                              const device bfloat* bias [[buffer(8)]],   // BR: [(QH + 2 · KVH) · HD] (q | k | v)
                               const device float*  rtab [[buffer(9)]],   // BR: [HD / 2 + 1]
                               uint2 tg [[threadgroup_position_in_grid]],
                               uint d [[thread_index_in_threadgroup]],
                               ushort sg [[simdgroup_index_in_threadgroup]],
                               ushort lane [[thread_index_in_simdgroup]]) {
-    constexpr uint G = QH / DF_KVH, QKV = (QH + 2 * DF_KVH) * HD;
+    constexpr uint G = QH / KVH, QKV = (QH + 2 * KVH) * HD;
     threadgroup float xs[HD];
     threadgroup float part[HD / 32];
     const uint slot = tg.x, t = tg.y, P = p.dyn ? st[0] : p.P;
     float x = qkv[t * QKV + slot * HD + d];
     if constexpr (BR) x += float(bias[slot * HD + d]);
-    if (slot >= QH + DF_KVH) {
-        vt[(size_t(slot - QH - DF_KVH) * HD + d) * p.slots + p.win + t] = half(x);
+    if (slot >= QH + KVH) {
+        vt[(size_t(slot - QH - KVH) * HD + d) * p.slots + p.win + t] = half(x);
         return;
     }
     const float r =
@@ -304,15 +304,15 @@ template <uint HD, uint QH, bool BR>
 }
 
 // Context: K (k_norm + RoPE) and V of the accepted rows into the window ring (slot = position % win).
-// Grid (16, rows), HD threads; only the first nvalid write.
-template <uint HD, bool BR>
-[[kernel]] void dctx_write(const device float*  kv   [[buffer(0)]],   // [rows, 16 · HD] (k 8 · HD | v 8 · HD)
+// Grid (2 · KVH, rows), HD threads; only the first nvalid write.
+template <uint HD, bool BR, uint KVH>
+[[kernel]] void dctx_write(const device float*  kv   [[buffer(0)]],   // [rows, 2 · KVH · HD] (k | v)
                            const device bfloat* knw  [[buffer(1)]],
                            device half*         kc   [[buffer(2)]],
                            device half*         vt   [[buffer(3)]],
                            constant DAttnParams& p   [[buffer(4)]],
                            const device uint*   st   [[buffer(5)]],
-                           const device bfloat* bias [[buffer(6)]],   // BR: [16 · HD] (k | v)
+                           const device bfloat* bias [[buffer(6)]],   // BR: [2 · KVH · HD] (k | v)
                            const device float*  rtab [[buffer(7)]],   // BR: [HD / 2 + 1]
                            uint2 tg [[threadgroup_position_in_grid]],
                            uint d [[thread_index_in_threadgroup]],
@@ -323,39 +323,40 @@ template <uint HD, bool BR>
     const uint slot = tg.x, t = tg.y;
     if (t >= (p.dyn ? st[2] : p.nvalid)) return;
     const uint pos = (p.dyn ? st[3] : p.pos0) + t, ring = pos % p.win;
-    float x = kv[t * (2 * DF_KVH * HD) + slot * HD + d];
+    float x = kv[t * (2 * KVH * HD) + slot * HD + d];
     if constexpr (BR) x += float(bias[slot * HD + d]);
-    if (slot >= DF_KVH) {
-        vt[(size_t(slot - DF_KVH) * HD + d) * p.slots + ring] = half(x);
+    if (slot >= KVH) {
+        vt[(size_t(slot - KVH) * HD + d) * p.slots + ring] = half(x);
         return;
     }
     const float r = dnorm_rope<HD, BR>(x, d, knw, float(pos), p.eps, p.theta, rtab, xs, part, sg, lane);
     kc[(size_t(slot) * p.slots + ring) * HD + d] = half(r);
 }
 
-// Does row t of the block see slot n? Window: context position k visible if P + t − k < W; block: all B rows.
-inline bool dvisible(uint n, uint t, uint P, uint B, uint W) {
-    if (n >= W) return n < W + B;
+// Does row t of the block see slot n? Window: context position k visible if P + t − k < W; block: all B rows, or
+// rows 0...t when `causal`.
+inline bool dvisible(uint n, uint t, uint P, uint B, uint W, uint causal) {
+    if (n >= W) return n < W + (causal ? t + 1 : B);
     const int back = (int(P) - 1 - int(n)) % int(W);
     const int k = int(P) - 1 - (back < 0 ? back + int(W) : back);
     return k >= 0 && int(P + t) - k < int(W);
 }
 
 // Drafter attention on NAX (adapted from the fp16 verification kernel since removed): threadgroup = (chunk of C
-// keys, 16 queries, KV head), with Q = G · block queries per KV head (grid (nsplit, Q / 16, 8)); HD / 32 simdgroups,
-// s takes dimensions [32s, 32s + 32).
-template <uint HD, uint QH>
+// keys, 16 queries, KV head), with Q = G · block queries per KV head (grid (nsplit, Q / 16, KVH)); HD / 32
+// simdgroups, s takes dimensions [32s, 32s + 32).
+template <uint HD, uint QH, uint KVH>
 [[kernel]] void dattn_nax(const device half* q     [[buffer(0)]],
                           const device half* kc    [[buffer(1)]],
                           const device half* vt    [[buffer(2)]],
-                          device float*      opart [[buffer(3)]],   // [8, nsplit, Q, HD]
-                          device float2*     ml    [[buffer(4)]],   // [8, nsplit, Q]
+                          device float*      opart [[buffer(3)]],   // [KVH, nsplit, Q, HD]
+                          device float2*     ml    [[buffer(4)]],   // [KVH, nsplit, Q]
                           constant DAttnParams& p  [[buffer(5)]],
                           const device uint*   st  [[buffer(6)]],
                           uint3 tg [[threadgroup_position_in_grid]],
                           ushort sg [[simdgroup_index_in_threadgroup]],
                           ushort lane [[thread_index_in_simdgroup]]) {
-    constexpr uint G = QH / DF_KVH, NSG = HD / 32;
+    constexpr uint G = QH / KVH, NSG = HD / 32;
     threadgroup float red[2][NSG][16 * 32];
     const uint split = tg.x, qf = tg.y, kvh = tg.z, Q = G * p.block, P = p.dyn ? st[0] : p.P;
     const uint key0 = split * p.C, kend = min(key0 + p.C, p.slots), S = p.slots;
@@ -411,7 +412,7 @@ template <uint HD, uint QH>
             else
                 v = red[buf][0][m * 32 + n] + red[buf][1][m * 32 + n];
             const uint key = k0 + n;
-            const bool ok = key < kend && dvisible(key, e < 4 ? t0 : t1, P, p.block, p.win);
+            const bool ok = key < kend && dvisible(key, e < 4 ? t0 : t1, P, p.block, p.win, p.causal);
             v = ok ? v * p.scale : -INFINITY;
             sv[f * 8 + e] = v;
             if (e < 4) mx0 = max(mx0, v); else mx1 = max(mx1, v);
@@ -452,15 +453,15 @@ template <uint HD, uint QH>
     }
 }
 
-// Combine the chunks: out[t, (kvh·G + h)·HD + d]. Grid (G · block, 8), HD threads.
-template <uint HD, uint QH>
+// Combine the chunks: out[t, (kvh·G + h)·HD + d]. Grid (G · block, KVH), HD threads.
+template <uint HD, uint QH, uint KVH>
 [[kernel]] void dattn_reduce(const device float*  opart [[buffer(0)]],
                              const device float2* ml    [[buffer(1)]],
                              device half*         out   [[buffer(2)]],   // [block, QH · HD]
                              constant DAttnParams& p    [[buffer(3)]],
                              uint2 tg [[threadgroup_position_in_grid]],
                              uint d [[thread_index_in_threadgroup]]) {
-    constexpr uint G = QH / DF_KVH;
+    constexpr uint G = QH / KVH;
     const uint m = tg.x, kvh = tg.y, Q = G * p.block, t = m / G, h = kvh * G + m % G;
     const device float2* mlh = ml + size_t(kvh) * p.nsplit * Q;
     float M = -INFINITY;
@@ -482,20 +483,21 @@ template <uint HD, uint QH>
     x[i] += float(b[i % N]);
 }
 
-#define DATTN_INST(SUF, HD, QH, BR)                                                                                \
-  template [[host_name("dattn_prework" SUF)]] [[kernel]] void dattn_prework<HD, QH, BR>(const device float*,      \
+#define DATTN_INST(SUF, HD, QH, BR, KVH)                                                                           \
+  template [[host_name("dattn_prework" SUF)]] [[kernel]] void dattn_prework<HD, QH, BR, KVH>(const device float*, \
       const device bfloat*, const device bfloat*, device half*, device half*, device half*, constant DAttnParams&, \
       const device uint*, const device bfloat*, const device float*, uint2, uint, ushort, ushort);               \
-  template [[host_name("dctx_write" SUF)]] [[kernel]] void dctx_write<HD, BR>(const device float*,                \
+  template [[host_name("dctx_write" SUF)]] [[kernel]] void dctx_write<HD, BR, KVH>(const device float*,           \
       const device bfloat*, device half*, device half*, constant DAttnParams&, const device uint*,               \
       const device bfloat*, const device float*, uint2, uint, ushort, ushort);                                   \
-  template [[host_name("dattn_nax" SUF)]] [[kernel]] void dattn_nax<HD, QH>(const device half*,                   \
+  template [[host_name("dattn_nax" SUF)]] [[kernel]] void dattn_nax<HD, QH, KVH>(const device half*,              \
       const device half*, const device half*, device float*, device float2*, constant DAttnParams&,              \
       const device uint*, uint3, ushort, ushort);                                                                \
-  template [[host_name("dattn_reduce" SUF)]] [[kernel]] void dattn_reduce<HD, QH>(const device float*,            \
+  template [[host_name("dattn_reduce" SUF)]] [[kernel]] void dattn_reduce<HD, QH, KVH>(const device float*,       \
       const device float2*, device half*, constant DAttnParams&, uint2, uint);
-DATTN_INST("", 128, 32, false)
-DATTN_INST("_h64", 64, 64, true)
+DATTN_INST("", 128, 32, false, 8)
+DATTN_INST("_h64", 64, 64, true, 8)
+DATTN_INST("_kv2", 128, 16, false, 2)
 
 // Top-16 of each row of logits (fp32): each thread keeps its sorted list, each simdgroup merges those of its 32
 // lanes and simdgroup 0 merges those of the 32 simdgroups. Ties go to the lower index. Grid (rows), 1024 threads.

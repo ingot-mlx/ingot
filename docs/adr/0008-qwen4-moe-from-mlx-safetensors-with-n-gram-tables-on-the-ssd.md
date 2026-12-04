@@ -42,4 +42,7 @@ tables (16 tables of ~10M rows), of which each token reads 16 rows.
   the expert kernels.
 - Each n-gram row miss is three SSD reads instead of one.
 - The reference needs mlx-lm main until a release ships `qwen4_moe`: a second Python environment for the CI.
-- No drafter: decoding is one token per round plus copy-from-context.
+- Speculative decoding with RadixArk's DFlash2 for Qwen4-35B-A3B (ADR 5). Its 0.49 GB come out of the expert
+  cache. The model's MTP head, which the MLX conversion drops, was measured as a drafter outside the engine and not
+  adopted: on the same text it accepts fewer tokens per round than the DFlash2 (1.8-2.6 against 1.8-4.1), and each of
+  its drafts is a full sequential layer plus the whole lm_head.
