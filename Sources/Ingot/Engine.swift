@@ -274,7 +274,7 @@ public final class InferenceEngine {
             throw EngineError.contextOverflow(prompt: prompt.count, maxCtx: m.maxCtx)
         }
         // Before the first command buffer: a residency released after a long idle is requested again here, once.
-        if let ms = m.weightResidency.use() {
+        if let ms = try m.weightResidency.use() {
             log?(String(format: "residency: requested again in %.1f ms", ms))
         }
         var res = Result(stats: .init())

@@ -335,7 +335,7 @@ public final class HybridModel {
         } else {
             pff = nil
         }
-        weightResidency.finishLoad(queue: ctx.queue)
+        Self.finishResidency(weightResidency, experts: expertStream, queue: ctx.queue)
         loadSeconds = Date().timeIntervalSince(t0)
     }
 

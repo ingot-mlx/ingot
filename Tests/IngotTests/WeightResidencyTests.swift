@@ -41,19 +41,19 @@ struct WeightResidencyTests {
         let clock = ManualClock()
         let r = try WeightResidency(device: dev, heartbeat: 0.02, idleRelease: 1.5, clock: { clock.read() })
         #expect(!r.isHeld)
-        #expect(r.use() != nil)  // first use: requested now
+        #expect(try r.use() != nil)  // first use: requested now
         #expect(r.isHeld)
         #expect(await eventually { r.beats >= 2 })  // the heartbeat requests it again
         clock.advance(1.4)  // under idleRelease: it keeps beating
         let b = r.beats
         #expect(await eventually { r.beats >= b + 2 })
-        #expect(r.use() == nil)  // still held (and the idle span starts again)
+        #expect(try r.use() == nil)  // still held (and the idle span starts again)
         clock.advance(1.6)  // past idleRelease since that use
         #expect(await eventually { !r.isHeld })
         let beats = r.beats
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(r.beats == beats)  // stopped
-        #expect(r.use() != nil)  // requested again
+        #expect(try r.use() != nil)  // requested again
         #expect(r.isHeld)
         r.detach()
         #expect(!r.isHeld)
@@ -95,6 +95,54 @@ struct WeightResidencyTests {
         #expect(!r.stateSet.containsAllocation(kv))
         r.detach()
     }
+
+    /// While released, the weights `deviceTensor` read and the groups `addPurgeable` adds are volatile. At the next use
+    /// they are non-volatile again, and what the system dropped (forced here with `.empty`) is restored: a weight read
+    /// again from its checkpoint, a group's restore once for the group. What it kept is left as it was.
+    @Test func droppedBuffersAreRestored() async throws {
+        let fmt = FormatTests()
+        let dir = try fmt.tmpDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bytes = Data((0..<20_000).map { UInt8($0 % 251) })
+        try fmt.writeSafetensors(dir, tensors: [("a", "U8", [bytes.count], bytes)])
+        let dev = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(dev.makeCommandQueue())
+        let clock = ManualClock()
+        let store = try SafetensorsStore(directory: dir)
+        let r = try WeightResidency(
+            device: dev, loading: store, heartbeat: 0.02, idleRelease: 1.5, clock: { clock.read() })
+        let a = try store.deviceTensor("a", device: dev).buffer
+        r.endLoad()
+        func buf() throws -> MTLBuffer { try #require(dev.makeBuffer(length: 16384, options: .storageModeShared)) }
+        let g1 = try buf(), g2 = try buf()
+        let restores = Counter()
+        r.addPurgeable([g1, g2]) { restores.add() }
+        r.finishLoad(queue: queue)
+        func release() async {
+            clock.advance(1.6)
+            #expect(await eventually { !r.isHeld })
+        }
+        await release()
+        for b in [a, g1, g2] { #expect(b.setPurgeableState(.keepCurrent) == .volatile) }
+        _ = a.setPurgeableState(.empty)
+        _ = g2.setPurgeableState(.empty)
+        #expect(try r.use() != nil)
+        for b in [a, g1, g2] { #expect(b.setPurgeableState(.keepCurrent) == .nonVolatile) }
+        #expect(Data(bytes: a.contents(), count: bytes.count) == bytes)
+        #expect(restores.value == 1 && r.restores == 2)
+        await release()  // kept by the system: nothing to restore
+        #expect(try r.use() != nil)
+        #expect(restores.value == 1 && r.restores == 2)
+        r.detach()
+    }
+}
+
+/// A thread-safe counter for restores.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
 }
 
 /// A clock moved by hand (uptime nanoseconds) for WeightResidency's idle span.

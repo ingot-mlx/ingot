@@ -21,6 +21,16 @@ import Metal
 /// 1.6 s after 5 min idle). So, while there was a request (or the load) in the last `idleRelease` seconds, both
 /// sets' residency is requested again every `heartbeat` seconds; after that the residency is ended, which gives the
 /// memory back to the system, and the next request requests it again before it starts (paying the rewiring once).
+///
+/// Purgeable while released: the tensors `deviceTensor` copies as the checkpoint stores them and the expert cache's
+/// arenas (`addPurgeable`; 17 GB of Qwen4-35B-A3B's 23 GB on a 32 GB Mac) are also marked volatile when the residency
+/// ends, so under memory pressure the system drops them instead of compressing or swapping them out; if nothing needed
+/// the memory they come back as they were. The next request makes them non-volatile again before its first command
+/// buffer, and only what the system did drop is restored: a tensor is read again from its checkpoint, the expert cache
+/// starts over empty (the passes read what they route; `ExpertStream.dropCache` preloads the rest in the background).
+/// Measured with that model (time to the first token after the release): with 12 GB that another process used while
+/// the model was idle and gave back before the request, 1.4-1.6 s instead of 15.5-19 s; with nothing else running,
+/// 0.27 s against 0.35 s.
 package final class WeightResidency: @unchecked Sendable {
     let set: MTLResidencySet
     /// Conversation state (KV, recurrent state, snapshots, prefix cache entries); not attached to the queue.
@@ -52,6 +62,12 @@ package final class WeightResidency: @unchecked Sendable {
     private var loadMembers: [ObjectIdentifier: MTLBuffer] = [:]
     private var loadSettled = false
     private var loading: (store: SafetensorsStore?, context: MetalContext?) = (nil, nil)
+    /// Buffers marked volatile while released, each with what restores it if the system dropped it (`lock`).
+    private var purgeable: [(buffers: [MTLBuffer], restore: () throws -> Void)] = []
+    /// Whether they are volatile now.
+    private var purged = false
+    /// Restores done by `use` so far (tests).
+    private(set) var restores = 0
 
     /// `loading`: the store whose `deviceTensor` buffers join the set, and `context`: the context whose buffers join
     /// `stateSet` (`keep`), until `endLoad`.
@@ -82,14 +98,22 @@ package final class WeightResidency: @unchecked Sendable {
     /// Heartbeats so far (tests).
     var beats: Int { lock.withLock { beatCount } }
 
-    /// Adds a buffer that is already written and asks for its residency (asynchronous).
-    func add(_ buffer: MTLBuffer) {
+    /// Adds a buffer that is already written and asks for its residency (asynchronous). With `restore`, it is also
+    /// purgeable while released, and `restore` writes it again if the system dropped it.
+    func add(_ buffer: MTLBuffer, restore: (() throws -> Void)? = nil) {
+        if let restore { addPurgeable([buffer], restore: restore) }
         nonisolated(unsafe) let buffer = buffer
         queue.async { [self] in
             set.addAllocation(buffer)
             set.commit()
             set.requestResidency()
         }
+    }
+
+    /// Buffers that are volatile while the residency is released; `restore` (once) writes them again, or forgets
+    /// what they held, when the system dropped any of them.
+    package func addPurgeable(_ buffers: [MTLBuffer], restore: @escaping () throws -> Void) {
+        lock.withLock { purgeable.append((buffers, restore)) }
     }
 
     /// Waits for every pending `add`.
@@ -100,7 +124,7 @@ package final class WeightResidency: @unchecked Sendable {
     func finishLoad(queue commandQueue: MTLCommandQueue) {
         drain()
         attach(to: commandQueue)
-        _ = use()
+        _ = try? use()  // nothing is purgeable yet: it cannot fail
     }
 
     /// Attaches the set to the command queue (once).
@@ -126,7 +150,7 @@ package final class WeightResidency: @unchecked Sendable {
     /// Start of a request: keeps the heartbeat going for `idleRelease` seconds more. If the residency had been
     /// released, it is requested again here, before the request's first command buffer, and the milliseconds that
     /// took are returned (nil otherwise). Once per request: a lock and a clock read while held.
-    func use() -> Double? {
+    func use() throws -> Double? {
         let wasHeld: Bool = lock.withLock {
             lastUse = now()
             if timer != nil { return true }
@@ -140,8 +164,33 @@ package final class WeightResidency: @unchecked Sendable {
         }
         if wasHeld { return nil }
         let t0 = DispatchTime.now().uptimeNanoseconds
+        try reclaim()
         requestBoth()
         return Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+    }
+
+    /// The purgeable buffers become non-volatile again; those the system dropped are restored.
+    private func reclaim() throws {
+        let list: [(buffers: [MTLBuffer], restore: () throws -> Void)] = lock.withLock {
+            defer { purged = false }
+            return purged ? purgeable : []
+        }
+        var dropped = 0, bytes = 0
+        for p in list {
+            // Every buffer of the group back to non-volatile (no short-circuit), then one restore if any was dropped.
+            let states = p.buffers.map { $0.setPurgeableState(.nonVolatile) }
+            guard states.contains(.empty) else { continue }
+            try p.restore()
+            dropped += 1
+            bytes += p.buffers.reduce(0) { $0 + $1.length }
+        }
+        if dropped > 0 {
+            lock.withLock { restores += dropped }
+            log?(
+                String(
+                    format: "residency: %d groups of buffers (%.2f GB) were dropped while idle, restored", dropped,
+                    Double(bytes) / 1e9))
+        }
     }
 
     private func requestBoth() {
@@ -160,6 +209,8 @@ package final class WeightResidency: @unchecked Sendable {
             // Inside the lock: a request arriving now waits, and requests the residency again after this.
             set.endResidency()
             stateLock.withLock { stateSet.endResidency() }
+            for p in purgeable { for b in p.buffers { _ = b.setPurgeableState(.volatile) } }
+            purged = true
             return true
         }
         if released {
@@ -214,6 +265,15 @@ package final class WeightResidency: @unchecked Sendable {
 extension StateSnapshot {
     /// Every buffer of the snapshot.
     var buffers: [MTLBuffer] { gdn.flatMap { [$0.state, $0.hist] } + draft.flatMap { [$0.kc, $0.vt] } + conv }
+}
+
+extension HybridModel {
+    /// End of the load: the expert cache becomes purgeable while the residency is released (if the system drops it,
+    /// it starts over empty), and the residency set goes to the queue.
+    static func finishResidency(_ r: WeightResidency, experts: ExpertStream?, queue: MTLCommandQueue) {
+        if let es = experts { r.addPurgeable(es.arenas) { es.dropCache() } }
+        r.finishLoad(queue: queue)
+    }
 }
 
 extension InferenceEngine {
