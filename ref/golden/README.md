@@ -39,7 +39,7 @@ head glued stray digits to words; prompts `ref/out/prompts-glm` with the default
 written without a drafter (the greedy does not depend on it); the weights, with the incoai DFlash2 in `drafter/`, are kept outside the repo), and `LFM3-1.7B-MLX-8bit` (`LiquidAI`, revision `ee7667f3cfcc`, 8 bits g64, prompts
 `ref/out/prompts-lfm3` with the default template, reasoning on (the prompt ends in `<|im_start|>assistant\n<think>`);
 mlx-lm reference through `ref/lfm3_ref.py` (mlx-lm PR #2016's `lfm3.py`); the CI's LFM3; the weights are kept outside the repo), and
-`Qwen4-35B-A3B-4bit-text` (`mlx-community`, revision `a273992c21ff`, prompts `ref/out/prompts-qwen4` with the default
+`Qwen4-35B-A3B-MLX-4bit-calib` (`ingot-mlx`, revision `d88d92fc`, prompts `ref/out/prompts-qwen4` with the default
 template (`reasoning_effort` high: the system line and `<think>`); mlx-lm reference through `ref/qwen4_ref.py` (mlx-lm
 PR #2140 at `7b35ab5`, from `ref/.venv-qwen4`); the CI's Qwen4 MoE; the weights are kept outside the repo))
 and from tokenized prompts in `ref/out/prompts*` (written by `ref/prompts.py`, not tracked in

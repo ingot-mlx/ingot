@@ -20,6 +20,10 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ### Changed
 
+- Qwen4-35B-A3B: the recommended weights and the CI's real Qwen4 model are now
+  [`ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib`](https://huggingface.co/ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib), a
+  GPTQ-calibrated conversion with the same files as `mlx-community/Qwen4-35B-A3B-4bit-text` (which still runs): a
+  quarter of its KL divergence against the bf16 model (0.121 against 0.510) at the same size and speed.
 - Qwen4-35B-A3B runs its hyper-connections from the checkpoint's 4-bit weights instead of a copy widened to 8 bits at
   load (the same weights and the same results, bit for bit): half the bytes per decode round and 0.47 GB less GPU
   memory in use (the 8-bit copies and their load-time temporaries are gone). On a 32 GB M6, decode at 4K goes from 53
