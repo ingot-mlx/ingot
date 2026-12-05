@@ -169,7 +169,8 @@ extension SafetensorsStore {
             throw SafetensorsError.io("makeBuffer(length:) failed for \(name)")
         }
         try readAligned(t, into: buf.contents())
-        residency?.add(buf)
+        // Purgeable while the residency is released: read again from the checkpoint if the system dropped it.
+        residency?.add(buf) { [self] in try readAligned(t, into: buf.contents()) }
         return DeviceTensor(info: t, buffer: buf, offset: 0)
     }
 }

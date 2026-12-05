@@ -139,3 +139,39 @@ extension ExpertStream {
         }
     }
 }
+
+extension ExpertStream {
+    /// The store's memory was taken back while the model sat idle (`WeightResidency`: the arenas are purgeable while
+    /// released) and every cached expert is gone: the cache goes back to empty, as at startup (the next passes read
+    /// what they route from the SSD), and the keys that were resident are preloaded again in the background, most
+    /// valuable first, as `ingot serve` does at startup. Between requests (no pass in flight); exact: only where the
+    /// weights are read from changes.
+    public func dropCache() {
+        let keys = residentKeysByValue()
+        let sem = DispatchSemaphore(value: 0)
+        enqueue(
+            Job(
+                value: 0, layer: 0,
+                kind: .sync(work: { [unowned self] in
+                    // No pass in flight: the wide read-ahead's staging, the prefill ring and its loans start over too.
+                    wideReturnPool()
+                    let n = numLayers * experts, Z = slots - cacheSlots
+                    ringFree = (0..<Int32(Z)).reversed()
+                    ringUsed = []
+                    borrowed = []
+                    slotOf = [Int32](repeating: -1, count: n)
+                    ownerOf = [Int32](repeating: -1, count: slots)
+                    freeSlots = (Int32(slots - cacheSlots)..<Int32(slots)).reversed()
+                    arc = ARCList(keys: n, capacity: cacheSlots)
+                    prefetchedKeys = []
+                    pendingKeys = [[(key: Int, slot: Int)]](repeating: [], count: numLayers)
+                    zeroSlot = -1
+                    preloadKeys = []
+                    for l in 0..<numLayers { fullLayers[l] = 0 }
+                    memset(smapR.contents(), 0xff, n * 4)
+                    sem.signal()
+                })))
+        sem.wait()
+        preload(keys)
+    }
+}
