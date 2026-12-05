@@ -33,18 +33,23 @@ struct WeightResidencyTests {
     }
 
     /// The heartbeat runs while used, ends the residency after `idleRelease` without use, and the next use requests
-    /// it again (and says how long that took).
+    /// it again (and says how long that took). The idle span is timed with a clock the test moves by hand, so a loaded
+    /// machine (slow sleeps, as when this ran beside the toy lanes) cannot release the residency early; real time is only
+    /// waited for the heartbeat to run, until a condition holds.
     @Test func heartbeatHoldsThenReleases() async throws {
         let dev = try #require(MTLCreateSystemDefaultDevice())
-        let r = try WeightResidency(device: dev, heartbeat: 0.02, idleRelease: 1.5)
+        let clock = ManualClock()
+        let r = try WeightResidency(device: dev, heartbeat: 0.02, idleRelease: 1.5, clock: { clock.read() })
         #expect(!r.isHeld)
         #expect(r.use() != nil)  // first use: requested now
         #expect(r.isHeld)
-        try await Task.sleep(nanoseconds: 150_000_000)
-        #expect(r.use() == nil)  // still held
-        #expect(r.beats > 0)
-        try await Task.sleep(nanoseconds: 3_000_000_000)
-        #expect(!r.isHeld)
+        #expect(await eventually { r.beats >= 2 })  // the heartbeat requests it again
+        clock.advance(1.4)  // under idleRelease: it keeps beating
+        let b = r.beats
+        #expect(await eventually { r.beats >= b + 2 })
+        #expect(r.use() == nil)  // still held (and the idle span starts again)
+        clock.advance(1.6)  // past idleRelease since that use
+        #expect(await eventually { !r.isHeld })
         let beats = r.beats
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(r.beats == beats)  // stopped
@@ -90,4 +95,22 @@ struct WeightResidencyTests {
         #expect(!r.stateSet.containsAllocation(kv))
         r.detach()
     }
+}
+
+/// A clock moved by hand (uptime nanoseconds) for WeightResidency's idle span.
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t: UInt64 = 1_000_000_000
+    func read() -> UInt64 { lock.withLock { t } }
+    func advance(_ seconds: Double) { lock.withLock { t += UInt64(seconds * 1e9) } }
+}
+
+/// Whether `condition` holds within `limit` seconds of real time (checked every 10 ms).
+private func eventually(_ limit: Double = 30, _ condition: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(limit)
+    while !condition() {
+        if Date() > end { return false }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    return true
 }

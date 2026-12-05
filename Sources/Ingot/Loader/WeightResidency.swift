@@ -27,6 +27,9 @@ package final class WeightResidency: @unchecked Sendable {
     let stateSet: MTLResidencySet
     /// Seconds between residency requests while in use, and seconds without a request before the residency ends.
     let heartbeat: Double, idleRelease: Double
+    /// The clock that times the idle span (uptime nanoseconds; a test passes its own so the release does not depend
+    /// on how long the machine takes to run it).
+    let now: @Sendable () -> UInt64
     /// Residency events (released, requested again); `InferenceEngine.log`.
     var log: (@Sendable (String) -> Void)? {
         get { lock.withLock { logSink } }
@@ -54,12 +57,14 @@ package final class WeightResidency: @unchecked Sendable {
     /// `stateSet` (`keep`), until `endLoad`.
     init(
         device: MTLDevice, loading store: SafetensorsStore? = nil, context: MetalContext? = nil,
-        heartbeat: Double = 0.5, idleRelease: Double = 600
+        heartbeat: Double = 0.5, idleRelease: Double = 600,
+        clock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) throws {
         set = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
         stateSet = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
         self.heartbeat = heartbeat
         self.idleRelease = idleRelease
+        now = clock
         store?.residency = self
         context?.onBuffer = { [unowned self] in keep($0) }
         loading = (store, context)
@@ -123,7 +128,7 @@ package final class WeightResidency: @unchecked Sendable {
     /// took are returned (nil otherwise). Once per request: a lock and a clock read while held.
     func use() -> Double? {
         let wasHeld: Bool = lock.withLock {
-            lastUse = DispatchTime.now().uptimeNanoseconds
+            lastUse = now()
             if timer != nil { return true }
             let t = DispatchSource.makeTimerSource(queue: queue)
             let ns = Int(heartbeat * 1e9)
@@ -148,7 +153,7 @@ package final class WeightResidency: @unchecked Sendable {
     private func beat() {
         let released: Bool = lock.withLock {
             guard timer != nil else { return false }
-            let idle = Double(DispatchTime.now().uptimeNanoseconds &- lastUse) / 1e9
+            let idle = Double(now() &- lastUse) / 1e9
             guard idle >= idleRelease else { return false }
             timer?.cancel()
             timer = nil
