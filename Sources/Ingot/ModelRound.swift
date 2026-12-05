@@ -203,7 +203,9 @@ extension HybridModel {
             try moe.encode(e, x: xn, out: h, rows: B, accumulate: true, only: .router, rowLimit: rl)
             try moe.encode(e, x: xn, out: h, rows: B, accumulate: true, only: .route, rowLimit: rl)
             var nx: Int?
-            if es.prefetchK > 0, i + 1 < layers.count, let nm = layers[i + 1].moeOpt, let pb = es.pred[i + 1] {
+            if es.prefetchK > 0, i + 1 < layers.count, !es.skipsPrediction(i + 1), let nm = layers[i + 1].moeOpt,
+                let pb = es.pred[i + 1]
+            {
                 try nm.vq.encode(e, x: xn, nm.router, y: pb, rows: B)
                 nx = i + 1
             }

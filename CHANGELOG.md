@@ -24,6 +24,11 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   load (the same weights and the same results, bit for bit): half the bytes per decode round and 0.47 GB less GPU
   memory in use (the 8-bit copies and their load-time temporaries are gone). On a 32 GB M6, decode at 4K goes from 53
   to 57 tok/s without the drafter and from 87 to 90 tok/s with it, and prefill at 4K from 1500 to 1660 tok/s.
+- With the SSD expert cache, a prompt's experts now stay in the cache when it has free slots for them, instead of
+  being read again from the SSD on every prompt (nothing is evicted for them; a full cache works as before). When the
+  cache holds all of a model's experts, as with Qwen4-35B-A3B on a 32 GB Mac, short prompts read twice as fast once
+  their experts have been used: on an M6, prefill of a 513-token prompt goes from 676 to 1315 tok/s and of a 48-token
+  one from 197 to 367 tok/s, and decode gains 1-2 %.
 
 ### Fixed
 
