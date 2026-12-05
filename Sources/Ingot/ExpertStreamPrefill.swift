@@ -19,13 +19,20 @@ extension ExpertStream {
         waitDone(lastPfValue[l])
         lastPfValue[l] = job.pf
         let keys = (0..<E).map { l * E + $0 }.filter { slotOf[$0] < 0 }
-        let ring = ringAlloc(keys.count, value: job.pf)
+        // With free cache slots for all of them (a cache that holds every expert), they stay in the cache instead of
+        // the ring: nothing is evicted, and later prefills and rounds do not read them again (`keep`).
+        let keep = !keys.isEmpty && freeSlots.count >= keys.count && arc.resident + keys.count <= arc.c
+        let ring = keep ? [] : ringAlloc(keys.count, value: job.pf)
         let t1 = DispatchTime.now().uptimeNanoseconds
         var miss: [(key: Int, slot: Int)] = []
         miss.reserveCapacity(keys.count)
-        for (k, s) in zip(keys, ring) {
-            miss.append((k, Int(s)))
-            setMap(k, Int(s))
+        if keep {
+            for k in keys { miss.append((k, allocate(k, protect: []))) }
+        } else {
+            for (k, s) in zip(keys, ring) {
+                miss.append((k, Int(s)))
+                setMap(k, Int(s))
+            }
         }
         statsLock.lock()
         stats.bulkJobs += 1
@@ -37,6 +44,8 @@ extension ExpertStream {
         pf.register(v)
         bulkQueue.async { [self] in
             if !list.isEmpty { readNow(list) }
+            // Published once read, before `ready`: the rounds (and their evictions) come after the GPU passes it.
+            if keep { for (k, s) in list { setResident(k, s) } }
             let t2 = DispatchTime.now().uptimeNanoseconds
             statsLock.lock()
             stats.bulkReadNs += t2 - t1

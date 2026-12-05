@@ -95,7 +95,7 @@ extension HybridModel {
         e = tcut(cb, e, "router", i)
         try fn.encodeMoEFront(e, lp, rows: B, padded: B, prefill: false, rowState: rs)
         var nx: Int?
-        if es.prefetchK > 0, i + 1 < layers.count, let pb = es.pred[i + 1] {
+        if es.prefetchK > 0, i + 1 < layers.count, !es.skipsPrediction(i + 1), let pb = es.pred[i + 1] {
             e = tcut(cb, e, "pred", i)
             try fn.mm(e, fn.parts[i + 1].router, x: fn.xh, y: pb, rows: B, prefill: false)
             nx = i + 1

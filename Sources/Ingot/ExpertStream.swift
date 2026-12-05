@@ -189,6 +189,10 @@ public final class ExpertStream: @unchecked Sendable {
 
     /// Pending read-ahead (layer, prediction rows, protected keys), after answering the GPU.
     var deferredPrefetch: (layer: Int, rows: Int, protect: Set<Int>)?
+    /// Per layer, 1 when every expert of that layer was resident the last time a round served it (CPU thread writes,
+    /// the encoding thread reads; a stale value only costs or skips one read-ahead). With all of the next layer
+    /// resident the round does not compute its router prediction (`skipsPrediction`): it only steers read-ahead.
+    let fullLayers: UnsafeMutablePointer<UInt8>
 
     let bulkQueue = DispatchQueue(label: "expert.bulk", qos: .userInteractive, attributes: .concurrent)
     /// Jobs ahead (`bulk` and `custom` with `ahead`) in flight; signals `readyEvent` in order.
@@ -358,6 +362,8 @@ public final class ExpertStream: @unchecked Sendable {
         // The pass-through area goes in the first Z slots and the cache in the ones above.
         ringFree = (0..<Int32(Z)).reversed()
         lastPfValue = [UInt64](repeating: 0, count: numLayers)
+        fullLayers = .allocate(capacity: numLayers)
+        fullLayers.initialize(repeating: 0, count: numLayers)
         let keys = numLayers * E
         slotOf = [Int32](repeating: -1, count: keys)
         ownerOf = [Int32](repeating: -1, count: ns)
@@ -382,7 +388,12 @@ public final class ExpertStream: @unchecked Sendable {
         t.start()
     }
 
+    /// Whether the round can skip the read-ahead prediction for layer `l`: all its experts were resident when it was
+    /// last served (exact either way: the prediction only chooses what to read ahead).
+    public func skipsPrediction(_ l: Int) -> Bool { fullLayers[l] != 0 }
+
     deinit {
+        fullLayers.deallocate()
         for fd in fds { close(fd) }
         for p in staging { free(p) }
     }

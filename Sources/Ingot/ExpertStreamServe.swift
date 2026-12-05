@@ -131,13 +131,20 @@ extension ExpertStream {
             wideReturnPool()
             waitDone(lastPfValue[l])
             lastPfValue[l] = job.pf
-            let ring = ringAlloc(keys.count, value: job.pf)
+            // Into free cache slots when there are enough (nothing evicted; see handleBulk), otherwise the ring.
+            let keep = !keys.isEmpty && freeSlots.count >= keys.count && arc.resident + keys.count <= arc.c
+            let ring = keep ? [] : ringAlloc(keys.count, value: job.pf)
             var miss: [(key: Int, slot: Int)] = []
-            for (k, s) in zip(keys, ring) {
-                miss.append((k, Int(s)))
-                setMap(k, Int(s))
+            if keep {
+                for k in keys { miss.append((k, allocate(k, protect: []))) }
+            } else {
+                for (k, s) in zip(keys, ring) {
+                    miss.append((k, Int(s)))
+                    setMap(k, Int(s))
+                }
             }
             if !miss.isEmpty { readNow(miss) }
+            if keep { for (k, s) in miss { setResident(k, s) } }
             statsLock.lock()
             stats.prefillReads += miss.count
             statsLock.unlock()
@@ -179,6 +186,11 @@ extension ExpertStream {
         if !miss.isEmpty || !claim.isEmpty { readNow(miss + claim) }
         if isWide { wide.reader.endDemand() }
         for (k, s) in miss { setResident(k, s) }
+        if prefillRows == 0 {
+            var full: UInt8 = 1
+            for k in (l * E)..<((l + 1) * E) where slotOf[k] < 0 { full = 0; break }
+            fullLayers[l] = full
+        }
         var wns: UInt64 = 0
         if isWide {
             let tw = DispatchTime.now().uptimeNanoseconds
