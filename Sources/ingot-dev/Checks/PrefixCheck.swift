@@ -17,7 +17,8 @@ import Metal
 /// 4. logits of the last position of C (bit by bit) and greedy output of --n tokens with cache against without
 ///    (freshly started server); 4b. a turn ending a few tokens past C's entry, its last logits against without cache;
 /// 5. returning to an earlier conversation: greedy with cache against the same uncached path, split at the same point;
-/// 6. and 7. cuts across thresholds and at chosen points (below); 8. a sampled request repeated gives the same text.
+/// 6. and 7. cuts across thresholds and at chosen points (below); 8. a sampled request repeated gives the same text;
+/// 9. an agent's tool loop resumes each turn after the reply it sent back (below).
 @MainActor func cmdPrefixCache() throws {
     let model = try args.required("model", modelHelp)
     let bodyPath = args.str("body", repoRoot.path + "/ref/agent_dump/0001-body.json")
@@ -189,6 +190,7 @@ import Metal
     allOK = try convCutAcrossBound(eng, m, A, cacheBytes: cacheBytes) && allOK
     allOK = try entriesAtCuts(eng, m, cacheBytes: cacheBytes) && allOK
     allOK = try sampledRepeat(eng, m, C, B, n: nGen, cacheBytes: cacheBytes) && allOK
+    allOK = try agentLoop(eng, m, A, B, n: nGen, cacheBytes: cacheBytes) && allOK
     print(allOK ? "prefixcache: OK" : "prefixcache: FAILED")
     if !allOK { exit(1) }
 }
@@ -335,6 +337,36 @@ import Metal
     _ = try repeated("continuation", C + out + Array(B.suffix(40)), sp)
     eng.clear()
     print("sampled repetition (T 1, top-k 20, top-p 0.95, seed 1): \(ok ? "OK" : "FAILED")")
+    return ok
+}
+
+/// 9. An agent's tool loop: each turn's prompt is the previous prompt, the reply as the model wrote it (what a client
+/// sends back where the template writes the reply back unchanged; PrefixRoundTripTests checks the templates) and a
+/// tool result with the next generation prompt (here the last 32 tokens of B). Every follow-up has to resume from the
+/// live state after the reply and read only the new tokens (at most one more: the last emitted token may still be
+/// outside the cache), never the reply again. Three turns with the serve defaults (prefix cache on), the last two
+/// checked.
+@MainActor private func agentLoop(
+    _ eng: InferenceEngine, _ m: HybridModel, _ A: [UInt32], _ B: [UInt32], n: Int, cacheBytes: Int
+) throws -> Bool {
+    eng.clear()
+    eng.prefixCacheBytes = cacheBytes
+    let tail = Array(B.suffix(32))
+    var prompt = A, ok = true
+    var line = "agent loop (each turn: the previous prompt, its reply and \(tail.count) new tokens):"
+    for turn in 1...3 {
+        let r = try eng.generate(prompt: prompt, maxTokens: n, sampling: SamplingParams(), stopTokens: m.eosSet)
+        if turn > 1 {
+            let read = prompt.count - r.cachedTokens
+            let good = r.cacheSource == "live" && read <= tail.count + 1
+            ok = ok && good
+            line +=
+                " turn \(turn) \(r.cacheSource) \(r.cachedTokens) of \(prompt.count) (\(read) read)\(good ? "" : " FAILED");"
+        }
+        prompt += r.stats.tokens + tail
+    }
+    eng.clear()
+    print(line + (ok ? " OK" : " FAILED: the reply was read again"))
     return ok
 }
 
