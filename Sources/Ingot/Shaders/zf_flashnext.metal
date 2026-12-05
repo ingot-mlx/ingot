@@ -912,7 +912,8 @@ FN_NAX_Q4_INST(32, 64)
 
 
 // 8 bits into threadgroup 4 at a time (half4 with fma; nax_load_w<8> goes value by value). For the HC GEMMs.
-template <int rows>
+// W4: 4-bit codes widened to the 8-bit ones (q·16, with DenseQ.widened8's scales): the same half values.
+template <int rows, bool W4 = false>
 METAL_FUNC void fn_load_w8(const device uint* w, const device bfloat* s, const device bfloat* b,
                            threadgroup half* ws, uint K, uint n0, uint k0, uint tid) {
     constexpr uint upr = NX_BK / 4;
@@ -922,7 +923,13 @@ METAL_FUNC void fn_load_w8(const device uint* w, const device bfloat* s, const d
         const uint k = k0 + u * 4;
         const uint g = (n0 + r) * (K / 64) + k / 64;
         const half sc = half(float(s[g])), bi = half(float(b[g]));
-        const uint v = w[size_t(n0 + r) * (K / 4) + k / 4];
+        uint v;
+        if constexpr (W4) {
+            const uint x = w[size_t(n0 + r) * (K / 8) + k / 8] >> (4 * (k % 8));
+            v = ((x & 0xFu) << 4) | ((x & 0xF0u) << 8) | ((x & 0xF00u) << 12) | ((x & 0xF000u) << 16);
+        } else {
+            v = w[size_t(n0 + r) * (K / 4) + k / 4];
+        }
         const half4 q = half4(as_type<uchar4>(v));
         *(threadgroup half4*)(ws + r * NX_LD + u * 4) = fma(q, half4(sc), half4(bi));
     }
@@ -973,6 +980,7 @@ struct FnUpMixParams { uint M; uint rows; uint K; uint flags; };   // flags: bit
 // Up + HC mix of the prefill, with the mix from registers: each thread holds in a fragment the columns c.y..c.y+3
 // (c.y a multiple of 4) = the 4 streams of the same d, so gt is not needed (17 KB of threadgroup memory that left
 // one threadgroup per core). Same sums and same order: bit-identical.
+template <bool W4>
 [[kernel, max_total_threads_per_threadgroup(NX_THREADS)]] void fn_hc_upmix_nax_r(
     const device half*   x    [[buffer(0)]],
     const device uint*   w    [[buffer(1)]],
@@ -999,7 +1007,7 @@ struct FnUpMixParams { uint M; uint rows; uint K; uint flags; };   // flags: bit
     NAX_UNROLL for (int i = 0; i < 2; i++) NAX_UNROLL for (int j = 0; j < 2; j++) acc[i][j] = 0;
     for (uint k0 = 0; k0 < p.K; k0 += NX_BK) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        fn_load_w8<BN>(w, s, b, ws, p.K, n0, k0, tid);
+        fn_load_w8<BN, W4>(w, s, b, ws, p.K, n0, k0, tid);
         threadgroup_barrier(mem_flags::mem_threadgroup);
         nax_hfrag a[2][4], bt[2][4];
         NAX_UNROLL for (int kk = 0; kk < 4; kk++) {
@@ -1027,3 +1035,11 @@ struct FnUpMixParams { uint M; uint rows; uint K; uint flags; };   // flags: bit
         }
     }
 }
+template [[host_name("fn_hc_upmix_nax_r")]] [[kernel]] void fn_hc_upmix_nax_r<false>(
+    const device half*, const device uint*, const device bfloat*, const device bfloat*, const device float*,
+    const device float*, const device float*, device half*, device float*, constant FnUpMixParams&, uint3, uint, ushort,
+    ushort);
+template [[host_name("fn_hc_upmix_nax_r_w4")]] [[kernel]] void fn_hc_upmix_nax_r<true>(
+    const device half*, const device uint*, const device bfloat*, const device bfloat*, const device float*,
+    const device float*, const device float*, device half*, device float*, constant FnUpMixParams&, uint3, uint, ushort,
+    ushort);

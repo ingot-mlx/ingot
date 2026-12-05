@@ -617,11 +617,16 @@ extension DenseQ {
         }
         let w8 = device.makeBuffer(length: N * K, options: .storageModeShared)!
         Self.widen4to8Words(UnsafeRawPointer(w.contents()), w8.contents(), sourceWords: N * K / 8)
+        return DenseQ(w: w8, s: widenedScales(device: device), b: b, N: N, K: K, bits: 8)
+    }
+
+    /// The scales of `widened8` (s / 16, exact in bf16), for kernels that read the 4-bit codes and widen them.
+    public func widenedScales(device: MTLDevice) -> MTLBuffer {
         let s8 = device.makeBuffer(length: s.length, options: .storageModeShared)!
         let src = s.contents().bindMemory(to: UInt16.self, capacity: s.length / 2)
         let dst = s8.contents().bindMemory(to: UInt16.self, capacity: s.length / 2)
         for j in 0..<(s.length / 2) { dst[j] = floatToBF16(bf16ToFloat(src[j]) / 16) }
-        return DenseQ(w: w8, s: s8, b: b, N: N, K: K, bits: 8)
+        return s8
     }
 
     /// An fp32 or bf16 matrix of the store quantized (affine, groups of 64) to `bits`.

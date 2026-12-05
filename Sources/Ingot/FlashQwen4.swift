@@ -6,7 +6,9 @@ import Metal
 
 extension FlashParts {
     /// A 4-bit hyper-connection of the MLX form (mlx-lm merges block_inject into the mix down: its last `streams` rows),
-    /// widened to 8 bits for the fused HC kernels (the same weights) with `up`'s rows interleaved like ours.
+    /// widened to 8 bits for the fused HC kernels (the same weights) with `up`'s rows interleaved like ours. In
+    /// the blocks' HCs (`codes4`) the 4-bit codes stay in memory and the kernels widen them; the final mixer, which
+    /// the head also runs on one row at an offset (unfused path), keeps the 8-bit codes.
     static func mlxHyperConn(
         store: SafetensorsStore, config cfg: ModelConfig, prefix pre: String, inject: Bool, norm: MTLBuffer,
         lowRank R: Int, streams S: Int, device d: MTLDevice
@@ -16,9 +18,20 @@ extension FlashParts {
         guard dq.N >= R + (inject ? S : 0), uq.N == S * cfg.hiddenSize, uq.K == R else {
             throw SafetensorsError.format("Qwen4 MoE: hyper-connection \(pre) of \(dq.N)×\(dq.K), \(uq.N)×\(uq.K)")
         }
-        return FlashHyperConn(
-            norm: norm, down: nil, up: nil, downQ: try dq.widened8(device: d),
-            upQ: interleaveRows(try uq.widened8(device: d), groups: 4, device: d), inject: inject)
+        // The blocks' HCs (they inject) keep the 4-bit codes; the final mixer, the 8-bit ones.
+        guard inject else {
+            return FlashHyperConn(
+                norm: norm, down: nil, up: nil, downQ: try dq.widened8(device: d),
+                upQ: interleaveRows(try uq.widened8(device: d), groups: 4, device: d), inject: inject)
+        }
+        // The checkpoint's 4-bit codes with the widened scales: the fused kernels widen them on the fly (codes4).
+        let ui = interleaveRows(uq, groups: 4, device: d)
+        var h = FlashHyperConn(
+            norm: norm, down: nil, up: nil,
+            downQ: DenseQ(w: dq.w, s: dq.widenedScales(device: d), b: dq.b, N: dq.N, K: dq.K, bits: 8),
+            upQ: DenseQ(w: ui.w, s: ui.widenedScales(device: d), b: ui.b, N: ui.N, K: ui.K, bits: 8), inject: inject)
+        h.codes4 = true
+        return h
     }
 
     /// Router logits of T rows into `logitsR` ([rows, routerN], the shared expert gate's in column E).

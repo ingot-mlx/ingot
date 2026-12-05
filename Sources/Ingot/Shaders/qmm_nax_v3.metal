@@ -4,9 +4,11 @@
 // retired: with real routing it did not win); the body stayed for the dense GEMMs, where it does win with large K.
 // Concatenated after qmm_nax.metal (nax_*, NX_*, QmmParams).
 
+// bits = 48: 4-bit codes read as the widened 8-bit ones (q·16, with DenseQ.widened8's scales): the same half
+// weights as bits = 8 from half the code bytes (Qwen4 MoE's hyper-connections).
 template <int bits, int G, int rows, int BK, int NT>
 struct NaxWStageN {
-    static constant constexpr uint per = 32 / bits, upr = BK / per, NI = (rows * upr + NT - 1) / NT;
+    static constant constexpr uint per = bits == 48 ? 8 : 32 / bits, upr = BK / per, NI = (rows * upr + NT - 1) / NT;
     uint v[NI];
     bfloat sc[NI], bi[NI];
 
@@ -26,8 +28,23 @@ struct NaxWStageN {
 
     METAL_FUNC void store(threadgroup half* ws, uint tid) const {
         constexpr int LD = BK + 8;
-        static_assert(bits == 4 || bits == 8 || (bits == 2 && G == 128),
+        static_assert(bits == 4 || bits == 8 || bits == 48 || (bits == 2 && G == 128),
                       "4 or 8 bits, or 2 ternary bits with groups of 128");
+        if constexpr (bits == 48) {
+            NAX_UNROLL for (uint i = 0; i < NI; i++) {
+                const uint idx = tid + i * NT;
+                if (NI * NT != rows * upr && idx >= rows * upr) break;
+                const uint r = idx / upr, u = idx % upr;
+                const half sc1 = half(float(sc[i])), bi1 = half(float(bi[i]));
+                const uint x = v[i];
+                NAX_UNROLL for (int h = 0; h < 2; h++) {
+                    const uchar4 q = uchar4(((x >> (16 * h)) & 0xFu) << 4, ((x >> (16 * h + 4)) & 0xFu) << 4,
+                                            ((x >> (16 * h + 8)) & 0xFu) << 4, ((x >> (16 * h + 12)) & 0xFu) << 4);
+                    *(threadgroup half4*)(ws + r * LD + u * per + 4 * h) = fma(half4(q), half4(sc1), half4(bi1));
+                }
+            }
+            return;
+        }
         if constexpr (bits == 8) {
             // Like fn_load_w8 (HC of Flash-Next): fma in half4 with the scale and bias in half; same values.
             NAX_UNROLL for (uint i = 0; i < NI; i++) {
@@ -254,3 +271,9 @@ INST_QMM3T(2, 2, 32) INST_QMM3T(2, 4, 64)
       constant QmmParams&, uint3, uint, ushort, ushort);
 INST_QMM3_8HA(2, 2, 32) INST_QMM3_8HA(2, 4, 64)
 INST_QMM3_8(2, 2, 32) INST_QMM3_8(2, 4, 64) INST_QMM3_8(2, 2, 64)
+// The same over 4-bit codes widened in threadgroup memory (bits = 48 of NaxWStageN): Qwen4 MoE's prefill HC down.
+#define INST_QMM3_8W4(WM, WN, BK)                                                                                 \
+  template [[host_name("qmm_t_nax3_8w4_w" #WM "x" #WN "_bk" #BK "_f32")]] [[kernel]] void qmm_t_nax3<WM, WN, BK, float, false, 48, 64>( \
+      const device half*, const device uint*, const device bfloat*, const device bfloat*, device float*,         \
+      constant QmmParams&, uint3, uint, ushort, ushort);
+INST_QMM3_8W4(2, 4, 64) INST_QMM3_8W4(2, 2, 64)
