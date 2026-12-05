@@ -67,6 +67,13 @@ import Metal
         _ = try m.generateSpec(prompt: warm, drafter: dr, maxTokens: 12, genStart: genStart(warm))
         _ = try m.generatePipelined(prompt: warm, drafter: dr, maxTokens: 12, genStart: genStart(warm))
     }
+    // --expert-preload: every expert that fits loaded first, as `ingot serve` leaves it after its startup preload (the
+    // prefill then reads nothing from the SSD and the CPU runs ahead of the GPU: ci.sh --real qwen4's long check).
+    if args.flags.contains("expert-preload"), let es = m.expertStream {
+        let t0 = Date()
+        es.preloadAllAndWait()
+        print(String(format: "expert preload: %.1f s", Date().timeIntervalSince(t0)))
+    }
     // Routing trace of every round (RouteTrace.swift), after the warm-up.
     if let p = args.opts["route-trace"] {
         m.routeTrace = try RouteTrace(path: p, model: m)

@@ -3,7 +3,7 @@
 # One real model per tier-1 family: the smallest that has every piece of the family (what it lacks is covered by the
 # toy built from the big model's config). One line per family, whitespace-separated:
 #   TAG  VARIABLE (folder of the model)  PROMPTS (ref/out/...)  STEPS
-# STEPS are comma-separated (gen, kvgrow, reuse, prefix; see exactness). `scripts/ci.sh --real TAG[,TAG...]` runs the
+# STEPS are comma-separated (gen, kvgrow, long, reuse, prefix; see exactness). `scripts/ci.sh --real TAG[,TAG...]` runs the
 # lines it names (all = every line) and nothing else: the toys are --toy's.
 REAL_MODELS=(
     "moe      CI_MODEL_MOE      prompts            gen,reuse,prefix"
@@ -17,7 +17,7 @@ REAL_MODELS=(
     "glm      CI_MODEL_GLM      prompts-glm        gen,reuse,prefix"
     "muse     CI_MODEL_MUSE     prompts-muse       gen,reuse,prefix"
     "lfm3     CI_MODEL_LFM3     prompts-lfm3       gen,reuse,prefix"
-    "qwen4    CI_MODEL_QWEN4    prompts-qwen4      gen,reuse,prefix"
+    "qwen4    CI_MODEL_QWEN4    prompts-qwen4      gen,long,reuse,prefix"
 )
 # real_field TAG N: field N (1-4) of TAG's line of the table (empty if TAG is not there).
 real_field() {
@@ -71,6 +71,11 @@ exactness() {
     # The KV that grows on demand (the one of ingot serve; KVPool).
     case "$what" in *" kvgrow "*) run "gen-check-$tag-kvgrow" "$DEV" gen --model "$model" --prompts 512,4K --n "$n" \
         --check --pdir "$pdir" --golden "$golden" --golden-strict --kv-pool 1 ;; esac
+    # A long prompt with every expert already in the cache (`ingot serve` after its preload): the prefill reads nothing
+    # from the SSD and the CPU runs ahead of the GPU, so it catches races the cold runs hide (the PLE rows of the next
+    # prefill group, 2026-12-05). Logit fingerprints (prefill and last speculative round) against <model>.long.json.
+    case "$what" in *" long "*) run "gen-long-$tag" "$DEV" gen --model "$model" --prompts 32K --n 16 --pdir "$pdir" \
+        --expert-preload --golden "ref/golden/$(basename "$model").long.json" --golden-logits --golden-strict ;; esac
     case "$what" in *" reuse "*) run "reuse-$tag" "$DEV" reuse --model "$model" ;; esac
     # Step 5 of prefixcache (returning to a conversation) is strict against the reference split at the same cut.
     # With the no-cache turns of step 1 (they only give timings; without them with --validate). With ingot serve's

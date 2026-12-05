@@ -216,7 +216,14 @@ extension HybridModel {
         if let fn, let es = expertStream {
             let prows = Array(fn.prowPool.prefix(parts.count)), rowsCache = fn.pleRows, lists = idxs
             g.prows = prows
+            let pleLayer = fn.fmt.pleLayer
             g.vPle = es.enqueueAhead {
+                // Every group writes its rows into the same buffers, which the previous group's chunks read at the PLE
+                // layer: first wait until the GPU is past it (its MoE there signals `done`; that job ran before this
+                // one, the queue is in order). Without it, when no expert has to be read from the SSD (all of them
+                // cached, e.g. after `ingot serve`'s preload) the CPU gets ahead of the GPU and rewrites rows the
+                // previous group has not used yet: a wrong prefill from the third group on (32K prompts).
+                es.waitDone(es.lastPfValue[pleLayer])
                 do {
                     for (c, l) in lists.enumerated() {
                         try l.withUnsafeBufferPointer {
