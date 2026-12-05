@@ -30,7 +30,7 @@
 # CI_MODEL_GPTOSS, CI_MODEL_NEMOTRON, CI_MODEL_GLM, CI_MODEL_MUSE, CI_MODEL_LFM3 and CI_MODEL_QWEN4 (folders of the real models, one per
 # family: Qwen3.6-35B-A3B, Qwen3.5-0.8B-4bit, Flash-Next, LFM2.5-8B-A1B-MLX-4bit, granite-4.1-3b-4bit,
 # gemma-4-e2b-it-4bit, gpt-oss-20b-MXFP4-Q8, NVIDIA-Nemotron-3-Nano-4B-4bit, GLM-4.7-Flash-4bit-h8,
-# Muse-Glimmer-30B-4bit, LFM3-1.7B-MLX-8bit and Qwen4-35B-A3B-4bit-text; the golden is ref/golden/<folder name>.json; --real needs those it
+# Muse-Glimmer-30B-4bit, LFM3-1.7B-MLX-8bit and Qwen4-35B-A3B-MLX-4bit-calib; the golden is ref/golden/<folder name>.json; --real needs those it
 # names, and a missing folder fails the CI with how to get it), CI_REF_PY (Python with mlx-lm for --toy; default ref/.venv/bin/python),
 # CI_REF_PY_QWEN4 (Python with mlx-lm's qwen4_moe for toy-qwen4-moe and the real Qwen4; default
 # ref/.venv-qwen4/bin/python, see ref/qwen4_ref.py),

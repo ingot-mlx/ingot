@@ -56,7 +56,7 @@ fit.
 | Model (weights) | 16 GB | 24 GB | 32 GB | 48 GB |
 |---|---|---|---|---|
 | Qwen3.6-35B-A3B MoE and its fine-tunes (19.5 GB) | 64K · drafter, experts from the SSD (6.4 GB cache) | 64K · drafter, experts from the SSD (13.1 GB cache) | 128K · drafter | 256K · drafter |
-| Qwen4-35B-A3B MoE, text (31.3 GB: 1.8 dense + 18.1 experts + 11.5 n-gram tables)\*\* | 64K · drafter, experts from the SSD (4.6 GB cache) | 64K · drafter, experts from the SSD (11.3 GB cache) | 128K · drafter, 93 % of the experts in memory (17.2 GB cache) | 128K · drafter, all experts in memory |
+| Qwen4-35B-A3B MoE, text: [`ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib`](https://huggingface.co/ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib) (31.3 GB: 1.8 dense + 18.1 experts + 11.5 n-gram tables)\*\* | 64K · drafter, experts from the SSD (4.6 GB cache) | 64K · drafter, experts from the SSD (11.3 GB cache) | 128K · drafter, 93 % of the experts in memory (17.2 GB cache) | 128K · drafter, all experts in memory |
 | Qwen3.8-27B (15.1 GB) | no | 16K · no drafter | 64K · drafter | 256K · drafter |
 | LFM2.5-24B-A2B (13.6 GB)\* | no | 128K | 128K | 128K |
 | Gemma 4 26B-A4B (14.2 GB) | no | 64K · drafter | 256K · drafter | 256K · drafter |
@@ -172,7 +172,7 @@ names what is missing, never a silent fallback.
 |---|---|---|---|
 | Qwen3.5/3.6 MoE (`qwen3_5_moe`) | Qwen3.6-35B-A3B Heretic, 4-bit (`moe`) | 4-bit MLX conversions such as `froggeric/Qwen3.6-35B-A3B-Uncensored-Heretic-MLX-4bit`; the CI uses a calibrated 4-bit conversion | `incoai/Qwen3.6-35B-A3B-DFlash2` |
 | Qwen3.5/3.8 dense (`qwen3_5`; also Bonsai 2) | Qwen3.5-0.8B (`dense`) | `mlx-community/Qwen3.5-0.8B-4bit`; larger ones such as Qwen3.8-27B | the model's `drafter/` folder (27B); none on the small ones |
-| Qwen4 MoE (`qwen4_moe`) | Qwen4-35B-A3B 4-bit text (`qwen4`) | `mlx-community/Qwen4-35B-A3B-4bit-text` (text only: no vision tower nor MTP head); Flash-Next's architecture run from the MLX weights ([ADR 0008](docs/adr/0008-qwen4-moe-from-mlx-safetensors-with-n-gram-tables-on-the-ssd.md)) | `RadixArk/Qwen4-35B-A3B-Dflash2` (Qwen4-35B-A3B only) |
+| Qwen4 MoE (`qwen4_moe`) | Qwen4-35B-A3B calibrated 4-bit (`qwen4`) | [`ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib`](https://huggingface.co/ingot-mlx/Qwen4-35B-A3B-MLX-4bit-calib) (GPTQ-calibrated, same files as `mlx-community/Qwen4-35B-A3B-4bit-text`, which also runs; text only: no vision tower nor MTP head); Flash-Next's architecture run from the MLX weights ([ADR 0008](docs/adr/0008-qwen4-moe-from-mlx-safetensors-with-n-gram-tables-on-the-ssd.md)) | `RadixArk/Qwen4-35B-A3B-Dflash2` (Qwen4-35B-A3B only) |
 | Qwen3.8-Flash-Next (`qwen4_exp`) | Flash-Next Q2 (`flash`) | own lossless format, converted with `scripts/flashnext/` from `Qwen/Qwen3.8-Flash-Next` and the Q2 GGUF experts, layout under `ingot` in `config.json` ([ADR 0006](docs/adr/0006-weights-mlx-safetensors-no-gguf-flash-next-format-and-ssd-experts.md)) | `incoai/Qwen3.8-Flash-Next-DFlash2` |
 | LFM2 / LFM2.5 (`lfm2_moe`) | LFM2.5-8B-A1B (`lfm`) | `LiquidAI/LFM2.5-8B-A1B-MLX-4bit` | none |
 | LFM3 (`lfm3`) | LFM3-1.7B (`lfm3`) | `LiquidAI/LFM3-1.7B-MLX-8bit` | none |
