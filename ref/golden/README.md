@@ -50,5 +50,9 @@ your own with `ingot-dev gen ... --golden ref/golden/<model>.json --write-golden
 `scripts/ci/real.sh` (one real model per tier-1 family: `CI_MODEL_MOE`, `CI_MODEL_DENSE`, `CI_MODEL_FLASH`,
 `CI_MODEL_LFM`, `CI_MODEL_GRANITE`, `CI_MODEL_GEMMA4`, `CI_MODEL_GPTOSS`, `CI_MODEL_NEMOTRON`, `CI_MODEL_GLM`,
 `CI_MODEL_MUSE`, `CI_MODEL_LFM3` and `CI_MODEL_QWEN4`) and looks up
-`ref/golden/<basename of the model path>.json`. The other real goldens here are bench goldens, not loaded by the CI.
+`ref/golden/<basename of the model path>.json`. A line with the `long` step also loads `<basename>.long.json`: the
+32K prompt × 16 tokens with every expert preloaded (`--expert-preload`) and its logit fingerprints, normal and
+speculative (Qwen4: written from the same checkpoint; `ingot-dev gen --model M --prompts 32K --n 16 --pdir prompts-qwen4
+--expert-preload --golden ref/golden/<model>.long.json --golden-logits --write-golden`). The other real goldens here are
+bench goldens, not loaded by the CI.
 Gemma 3 (tier 2) has no golden here any more: its 270M left the CI and its references left `ref/out`.

@@ -36,6 +36,26 @@ extension ExpertStream {
         enqueue(Job(value: 0, layer: 0, kind: .preload(keys: keys.filter { $0 >= 0 && $0 < numLayers * experts })))
     }
 
+    /// Preloads every expert that fits into the free slots and returns once done (ingot-dev gen --expert-preload: the
+    /// state `ingot serve` reaches after its startup preload, with no expert left to read).
+    public func preloadAllAndWait() {
+        preload(Array(0..<(numLayers * experts)))
+        while true {
+            Thread.sleep(forTimeInterval: 0.5)
+            var busy = true
+            let sem = DispatchSemaphore(value: 0)
+            enqueue(
+                Job(
+                    value: 0, layer: 0,
+                    kind: .sync(work: { [self] in
+                        busy = !preloadKeys.isEmpty
+                        sem.signal()
+                    })))
+            sem.wait()
+            if !busy { return }
+        }
+    }
+
     func startPreload(_ keys: [Int]) {
         preloadKeys = keys
         preloadPos = 0

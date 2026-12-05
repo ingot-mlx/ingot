@@ -57,6 +57,7 @@
   --cuts  [value]
   --dir  [value]
   --emit  [value]
+  --expert-preload  [flag]
   --force  [flag, value]
   --gen  [value]
   --golden  [value]

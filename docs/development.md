@@ -151,6 +151,7 @@ Generated ids go to `ref/out/gen/<prompt>_ingot_<mode>.json`.
 | `--golden f.json [--write-golden]` | compare with (or write) the model's golden; `--golden-strict` fails if the golden or the mlx-lm reference is missing; `--golden-logits` adds logit fingerprints |
 | `--drafter org/repo\|dir\|none` | drafter (default: the model's `drafter/` folder or the family's) |
 | `--nostop` | do not stop at the end token |
+| `--expert-preload` | with the SSD expert cache, load every expert that fits before the prompts (the state `ingot serve` reaches after its startup preload) |
 | `--profile` | the pieces of a round separately and a GPU timeline; without a drafter, the batching ceiling and the B = 1 round by piece (attention, short-conv and dense-FFN layers) |
 | `--jsonl path --label label` | append one line per measurement |
 

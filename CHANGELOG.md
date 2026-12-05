@@ -25,6 +25,13 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   memory in use (the 8-bit copies and their load-time temporaries are gone). On a 32 GB M6, decode at 4K goes from 53
   to 57 tok/s without the drafter and from 87 to 90 tok/s with it, and prefill at 4K from 1500 to 1660 tok/s.
 
+### Fixed
+
+- Qwen4-35B-A3B (and Qwen3.8-Flash-Next, which shares the code): a long prompt could be read wrong when every expert
+  it needs was already in the expert cache, for example after `ingot serve`'s startup preload. The n-gram rows of the
+  next group of prefill chunks were fetched into buffers the previous group had not finished reading. Seen with a
+  32K-token prompt on a 32 GB M6 (a 16K one did not show it); the prefill now waits for the GPU to be past them.
+
 ## [0.1.2] - 2026-11-03
 
 ### Changed
