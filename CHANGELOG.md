@@ -18,6 +18,13 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   32 GB M6 decode goes from 50-54 to 77-90 tok/s (chat, 4K and 32K prompts). DFlash2 drafters with 16 query and 2 KV
   heads and a causal block are now supported.
 
+### Changed
+
+- Qwen4-35B-A3B runs its hyper-connections from the checkpoint's 4-bit weights instead of a copy widened to 8 bits at
+  load (the same weights and the same results, bit for bit): half the bytes per decode round and 0.47 GB less GPU
+  memory in use (the 8-bit copies and their load-time temporaries are gone). On a 32 GB M6, decode at 4K goes from 53
+  to 57 tok/s without the drafter and from 87 to 90 tok/s with it, and prefill at 4K from 1500 to 1660 tok/s.
+
 ## [0.1.2] - 2026-11-03
 
 ### Changed

@@ -22,6 +22,11 @@ public struct FlashHyperConn {
     public let down: MTLBuffer?, up: MTLBuffer?
     public let downQ: DenseQ?, upQ: DenseQ?
     public let inject: Bool
+    /// Qwen4 MoE: `downQ` and `upQ` hold the checkpoint's 4-bit codes with the widened scales and biases (q·16 and
+    /// s / 16, DenseQ.widened8): the fused kernels widen the codes on the fly (fn_qmv8_nf1_w4, fn_hc_upmix_v_w4,
+    /// qmm_t_nax3_8w4, fn_hc_upmix_nax_r_w4), so the weights are the same as at 8 bits with half the bytes. Only the
+    /// fused paths read them (rowOffset 0).
+    public var codes4 = false
     /// `upQ` with rows reordered (d·4 + s): g comes out with the 4 streams of each d together (fused prefill HC).
     public var interleaved: Bool { upQ != nil }
     public var bytes: Int {
@@ -418,7 +423,7 @@ public final class FlashParts {
                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
                 }
             }
-            try run("hc.down") { e in try self.hcDown(e, dq, M: M) }
+            try run("hc.down") { e in try self.hcDown(e, dq, M: M, codes4: h.codes4) }
             let nd = self.R + (h.inject ? self.hcS : 0)
             try run("hc.act") { e in
                 try self.threads(
@@ -428,7 +433,8 @@ public final class FlashParts {
             let zb = zeroBr && !f32
             try run("hc.up") { e in
                 var up = (UInt32(M), UInt32(rows), UInt32(uq.K), UInt32(f32 ? 1 : 0) | (zb ? 2 : 0))
-                e.setComputePipelineState(try self.ctx.pipeline("fn_hc_upmix_nax_r"))
+                e.setComputePipelineState(
+                    try self.ctx.pipeline(h.codes4 ? "fn_hc_upmix_nax_r_w4" : "fn_hc_upmix_nax_r"))
                 for (i, bf) in [self.lowH, uq.w, uq.s, uq.b, self.S, self.rr, h.norm, self.xh, self.br].enumerated() {
                     e.setBuffer(bf, offset: 0, index: i)
                 }
@@ -450,7 +456,7 @@ public final class FlashParts {
             }
             var vp = VParams(
                 M: UInt32(rows), N: UInt32(dq.N), K: UInt32(dq.K), flags: 0, ldx: UInt32(dq.K), ldy: UInt32(dq.N))
-            e.setComputePipelineState(try ctx.pipeline("fn_qmv8_nf1_sg16"))
+            e.setComputePipelineState(try ctx.pipeline(h.codes4 ? "fn_qmv8_nf1_w4_sg16" : "fn_qmv8_nf1_sg16"))
             for (i, bf) in [nrmH, dq.w, dq.s, dq.b, dp].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
             e.setBytes(&vp, length: MemoryLayout<VParams>.size, index: 5)
             e.dispatchThreadgroups(
@@ -461,7 +467,8 @@ public final class FlashParts {
                 UInt32(rows), UInt32(uq.N), UInt32(uq.K), UInt32(dq.N),
                 UInt32(f32 ? 1 : 0) | (zb ? 2 : 0) | (h.inject ? 4 : 0)
             )
-            e.setComputePipelineState(try ctx.pipeline("fn_hc_upmix_v_nf2_sg5"))
+            e.setComputePipelineState(
+                try ctx.pipeline(h.codes4 ? "fn_hc_upmix_v_w4_nf2_sg5" : "fn_hc_upmix_v_nf2_sg5"))
             for (i, bf) in [dp, uq.w, uq.s, uq.b, nrm, xh, br, inj].enumerated() {
                 e.setBuffer(bf, offset: 0, index: i)
             }
@@ -471,6 +478,7 @@ public final class FlashParts {
                 threadsPerThreadgroup: MTLSize(width: 32 * 5, height: 1, depth: 1))
             return zb
         }
+        precondition(!h.codes4, "hyper-connection with 4-bit codes outside the fused paths")
         try gnorm(e, x: S, xOffset: rowOffset * W * 4, w: h.norm, o: nrm, rows: rows)
         let nd = R + (h.inject ? hcS : 0)
         let ldd = h.downQ?.N ?? 324
@@ -491,43 +499,6 @@ public final class FlashParts {
             e, "fn_hc_mix", rows * hidden, [(nrm, 0), (g, 0), (xh, 0), (br, 0)],
             [UInt32(rows), (f32 ? 1 : 0) | (h.interleaved ? 2 : 0)])
         return false
-    }
-
-    /// Prefill HC down: dp fp32 [M, dq.N] = nrmH · downᵀ (8 bits).
-    /// With the v3 body (X in threadgroup memory, WM × WN grid, `hcDownV3`); fn_qmm8_f32_nax
-    /// is the path for shapes that do not fit the grid. Same order of sums per element: bit-exact.
-    func hcDown(_ e: MTLComputeCommandEncoder, _ dq: DenseQ, M: Int) throws {
-        var qp = QmmParams(M: M, N: dq.N, K: dq.K)
-        do {
-            var (wm, wn, bk) = hcDownV3
-            if (M % (32 * wm)) != 0 { (wm, wn, bk) = (2, 2, 64) }
-            if dq.N % (32 * wn) == 0 {
-                e.setComputePipelineState(try ctx.pipeline("qmm_t_nax3_8_w\(wm)x\(wn)_bk\(bk)_f32"))
-                for (i, bf) in [nrmH, dq.w, dq.s, dq.b, dp].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
-                e.setBytes(&qp, length: MemoryLayout<QmmParams>.size, index: 5)
-                e.dispatchThreadgroups(
-                    MTLSize(width: dq.N / (32 * wn), height: M / (32 * wm), depth: 1),
-                    threadsPerThreadgroup: MTLSize(width: 32 * wm * wn, height: 1, depth: 1))
-                return
-            }
-        }
-        e.setComputePipelineState(try ctx.pipeline("fn_qmm8_f32_nax"))
-        for (i, bf) in [nrmH, dq.w, dq.s, dq.b, dp].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
-        e.setBytes(&qp, length: MemoryLayout<QmmParams>.size, index: 5)
-        e.dispatchThreadgroups(
-            MTLSize(width: dq.N / 64, height: M / 64, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-    }
-
-    /// fn_hc_inj_gnorm: x += br·inj and the HC norm (prefill rr or round nrm) with the half copy.
-    func injNorm(_ e: MTLComputeCommandEncoder, _ h: FlashHyperConn, out: MTLBuffer, rows: Int, rrMode: Bool) throws {
-        var np = (UInt32(hidden), eps, UInt32(W), UInt32(W), UInt32(1 | (rrMode ? 2 : 0)))
-        e.setComputePipelineState(try ctx.pipeline("fn_hc_inj_gnorm"))
-        for (i, bf) in [S, h.norm, out].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
-        e.setBytes(&np, length: 20, index: 3)
-        for (i, bf) in [nrmH, br, inj].enumerated() { e.setBuffer(bf, offset: 0, index: 4 + i) }
-        e.dispatchThreadgroups(
-            MTLSize(width: 4, height: rows, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     }
 
     func zeroBr(_ e: MTLComputeCommandEncoder, rows: Int) throws {
