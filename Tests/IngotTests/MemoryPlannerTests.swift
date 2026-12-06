@@ -302,7 +302,7 @@ struct MemoryPlannerTests {
 
     /// Qwen3.6 MoE that does not fit in memory: the plan moves its experts to the SSD and gives the expert cache what
     /// is left with 64K counted, a 0.25 GB prefix cache, 4 snapshots and the drafter (16 GB: 6.37 GB, the ~6.4 of
-    /// RG-42 T0's sweep; before, `--expert-cache-gb 6` by hand). What fits in memory does not change (32 and 48 GB).
+    /// a cache-size sweep; before, `--expert-cache-gb 6` by hand). What fits in memory does not change (32 and 48 GB).
     @Test func streamedWhenItDoesNotFit() throws {
         let st = try #require(Self.hereticSSD.streamable)
         #expect(st.totalBytes == 18_119_393_280 && st.minCacheBytes == 2 * 256 * 1_769_472 && !st.onDemandKV)
