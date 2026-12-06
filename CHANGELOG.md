@@ -17,6 +17,8 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   with `hf download RadixArk/Qwen4-35B-A3B-Dflash2`, or run with `--drafter none`). Same tokens as without it; on a
   32 GB M6 decode goes from 50-54 to 77-90 tok/s (chat, 4K and 32K prompts). DFlash2 drafters with 16 query and 2 KV
   heads and a causal block are now supported.
+- `ingot-dev gen --expert-preload`: with the SSD expert cache, loads every expert that fits before the prompts (the
+  state `ingot serve` reaches after its startup preload).
 
 ### Changed
 
@@ -33,6 +35,11 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   cache holds all of a model's experts, as with Qwen4-35B-A3B on a 32 GB Mac, short prompts read twice as fast once
   their experts have been used: on an M6, prefill of a 513-token prompt goes from 676 to 1315 tok/s and of a 48-token
   one from 197 to 367 tok/s, and decode gains 1-2 %.
+- `ingot serve`: after 10 minutes without requests, when the residency of the weights ends, the weights and the expert
+  cache are also marked purgeable, so under memory pressure macOS drops them instead of swapping them out. The next
+  request reads again from the checkpoint whatever was dropped, and a dropped expert cache starts empty and is
+  preloaded again in the background. On a 32 GB M6 with Qwen4-35B-A3B, when another process took 12 GB while the
+  server was idle and freed them before the next request, its first token came in 1.4-1.6 s instead of 16-19 s.
 
 ### Fixed
 
