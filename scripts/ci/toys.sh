@@ -202,10 +202,10 @@ toy_muse_ring() {
 # toy-gptoss: gpt_oss from gpt-oss-20b's config, with only the cuts: sliding (W 128) and full layers, learned sinks (the
 # pattn_i8 prefill epilogue and vattn_reduce), YaRN with truncate false in every layer (per-layer RoPE table,
 # LAB_AT_ROPETAB), q|k|v|o biases, no QK-norm, and the MoE with router and expert biases, swiglu_oai and MXFP4 experts
-# (LAB_MXFP4). Its toy drafter is a DFlash v1 like z-lab's gpt-oss-20b-DFlash (MP-21 T1b: heads of 64 with q/k/v/o
+# (LAB_MXFP4). Its toy drafter is a DFlash v1 like z-lab's gpt-oss-20b-DFlash (heads of 64 with q/k/v/o
 # biases and YaRN, the `_h64` kernel instances and dbias_add, and the 4-bit copy of the toy's 8-bit lm_head for the
 # drafts; 2 layers, sliding with the 2048 ring, which the 4K prompt wraps, then full with the 8192 one). z-lab's drafter
-# is gpt-oss 20b's default (MP-21 T1d) and the toy runs with its own drafter/, so gen compares the normal decode with
+# is gpt-oss 20b's default and the toy runs with its own drafter/, so gen compares the normal decode with
 # the speculative one against the golden (taken with the drafter), and toy-gen-gptoss-nodrafter (--drafter none, the
 # other models of the family) the normal decode with the chained one (tokens only). Its random drafter guesses nothing
 # and the toy's replies have no copy rounds, so reuse only reaches N+1 (as without a drafter, but with the drafter's

@@ -25,7 +25,7 @@ public final class DFlash2Drafter {
     public static let blocks: Set<Int> = [8, 16]
     public static let window = 2048, slots = 2080
     /// Window and slots of the full-attention layer of a DFlash v1 drafter (Gemma 4 26B-A4B's last one): a fixed ring of
-    /// 8192 instead of 2048 (MP-22 T4b: τ ×1.04 in MLX; the memory does not grow with the context).
+    /// 8192 instead of 2048 (τ ×1.04 in MLX; the memory does not grow with the context).
     public static let fullWindow = 8192, fullSlots = 8224
     /// Context window of each layer of a drafter with config `cj`: `fullWindow` for the v1 layers that `layer_types`
     /// marks `full_attention`, `window` for the rest (all of DFlash2's).
