@@ -122,17 +122,22 @@ struct WeightResidencyTests {
             clock.advance(1.6)
             #expect(await eventually { !r.isHeld })
         }
+        // Volatile, or already dropped when the system is short of memory (beside the toy lanes of the CI).
+        func released(_ b: MTLBuffer) -> Bool { [.volatile, .empty].contains(b.setPurgeableState(.keepCurrent)) }
         await release()
-        for b in [a, g1, g2] { #expect(b.setPurgeableState(.keepCurrent) == .volatile) }
+        for b in [a, g1, g2] { #expect(released(b)) }
         _ = a.setPurgeableState(.empty)
         _ = g2.setPurgeableState(.empty)
         #expect(try r.use() != nil)
         for b in [a, g1, g2] { #expect(b.setPurgeableState(.keepCurrent) == .nonVolatile) }
         #expect(Data(bytes: a.contents(), count: bytes.count) == bytes)
         #expect(restores.value == 1 && r.restores == 2)
-        await release()  // kept by the system: nothing to restore
+        await release()  // what the system kept is not restored; only what it dropped on its own, if anything
+        for b in [a, g1, g2] { #expect(released(b)) }
+        let dropA = a.setPurgeableState(.keepCurrent) == .empty
+        let dropG = [g1, g2].contains { $0.setPurgeableState(.keepCurrent) == .empty }
         #expect(try r.use() != nil)
-        #expect(restores.value == 1 && r.restores == 2)
+        #expect(restores.value == 1 + (dropG ? 1 : 0) && r.restores == 2 + (dropA ? 1 : 0) + (dropG ? 1 : 0))
         r.detach()
     }
 }
