@@ -6,6 +6,8 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 
 - Qwen4 MoE (`qwen4_moe`): Qwen4-35B-A3B in its MLX 4-bit text form (`mlx-community/Qwen4-35B-A3B-4bit-text`), text
@@ -92,7 +94,8 @@ First tagged release; changes since the initial public release of 2026-10-30.
   and `ingot serve` prints it on its first line.
 - DFlash v1 drafters with head 64, q/k/v/o biases and YaRN, used by gpt-oss 20b.
 
-[Unreleased]: https://github.com/ingot-mlx/ingot/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/ingot-mlx/ingot/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ingot-mlx/ingot/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/ingot-mlx/ingot/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ingot-mlx/ingot/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ingot-mlx/ingot/releases/tag/v0.1.0
