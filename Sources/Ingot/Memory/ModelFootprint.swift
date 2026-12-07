@@ -303,8 +303,10 @@ public struct ModelFootprint: Sendable, Equatable {
             drafterWeightBytes: db)
         streamable = Self.streamableExperts(cfg, tensors: tensors)
         if let vc = try VisionConfig.from(configJSON: directory.appendingPathComponent("config.json")) {
-            let vb = tensors.filter { $0.name.hasPrefix("model.visual.") || $0.name.hasPrefix("visual.")
-                || $0.name.hasPrefix("vision_tower.") || $0.name.hasPrefix("model.vision_tower.") }.reduce(0) { $0 + $1.bytes }
+            let vb = tensors.filter {
+                $0.name.hasPrefix("model.visual.") || $0.name.hasPrefix("visual.")
+                    || $0.name.hasPrefix("vision_tower.") || $0.name.hasPrefix("model.vision_tower.")
+            }.reduce(0) { $0 + $1.bytes }
             if vb > 0 {
                 visionConfig = vc
                 visionWeightBytes = vb + 2 * vc.depth * (vc.intermediatePad - vc.intermediate) * vc.hidden * 2

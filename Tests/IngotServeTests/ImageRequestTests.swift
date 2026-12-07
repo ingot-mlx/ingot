@@ -23,7 +23,8 @@ struct ImageRequestTests {
     @Test func partsKeptAndCollectedInOrder() throws {
         var images: [ImagePart]? = []
         let msgs = try ChatServer.normalize(
-            try Self.body(Self.twoImages)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML), images: &images)
+            try Self.body(Self.twoImages)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML),
+            images: &images)
         #expect(images?.map(\.url) == ["data:image/png;base64,AAAA", "https://example.com/b.png", "/tmp/c.png"])
         #expect(images?.map(\.detail) == ["low", nil, nil])
         let parts = try #require(msgs[0]["content"]?.array)
@@ -35,16 +36,21 @@ struct ImageRequestTests {
     @Test func textOnlyServerAndAssistantImagesAre400() throws {
         // Without a vision tower (images nil) an image part is a 400, as before.
         #expect(throws: APIError.self) {
-            _ = try ChatServer.normalize(try Self.body(Self.twoImages)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML))
+            _ = try ChatServer.normalize(
+                try Self.body(Self.twoImages)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML))
         }
         var images: [ImagePart]? = []
         let assistant = #"[{"role": "assistant", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}]"#
         #expect(throws: APIError.self) {
-            _ = try ChatServer.normalize(try Self.body(assistant)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML), images: &images)
+            _ = try ChatServer.normalize(
+                try Self.body(assistant)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML),
+                images: &images)
         }
         let noURL = #"[{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]"#
         #expect(throws: APIError.self) {
-            _ = try ChatServer.normalize(try Self.body(noURL)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML), images: &images)
+            _ = try ChatServer.normalize(
+                try Self.body(noURL)["messages"]!.array!, dialect: ToolCallFormatTests.dialect(.qwenXML),
+                images: &images)
         }
     }
 
@@ -65,10 +71,16 @@ struct ImageRequestTests {
 
     @Test func urlKinds() throws {
         let png = Data([0x89, 0x50, 0x4E, 0x47])
-        #expect(try ChatServer.fetch("data:image/png;base64," + png.base64EncodedString(), allowURLs: false, index: 0) == png)
+        #expect(
+            try ChatServer.fetch("data:image/png;base64," + png.base64EncodedString(), allowURLs: false, index: 0)
+                == png)
         #expect(throws: APIError.self) { _ = try ChatServer.fetch("data:image/png,raw", allowURLs: true, index: 0) }
-        #expect(throws: APIError.self) { _ = try ChatServer.fetch("data:image/png;base64,@@", allowURLs: true, index: 0) }
-        #expect(throws: APIError.self) { _ = try ChatServer.fetch("https://example.com/a.png", allowURLs: false, index: 0) }
+        #expect(throws: APIError.self) {
+            _ = try ChatServer.fetch("data:image/png;base64,@@", allowURLs: true, index: 0)
+        }
+        #expect(throws: APIError.self) {
+            _ = try ChatServer.fetch("https://example.com/a.png", allowURLs: false, index: 0)
+        }
         #expect(throws: APIError.self) { _ = try ChatServer.fetch("/nonexistent/a.png", allowURLs: true, index: 0) }
         #expect(throws: APIError.self) { _ = try ChatServer.fetch("ftp://x/a.png", allowURLs: true, index: 0) }
         var v = VisionServeOptions()

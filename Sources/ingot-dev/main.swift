@@ -53,9 +53,13 @@ runCommand {
     case "fncheck": try cmdFNCheck()
     case "fnprof": try cmdFNProf()
     case "vision":
-        if args.flags.contains("kl") { try cmdVisionKL() } else if args.opts["messages"] != nil {
+        if args.flags.contains("kl") {
+            try cmdVisionKL()
+        } else if args.opts["messages"] != nil {
             try cmdVisionMessages()
-        } else { try cmdVision() }
+        } else {
+            try cmdVision()
+        }
     // Quality
     case "kl":
         switch args.str("ref", "exact") {

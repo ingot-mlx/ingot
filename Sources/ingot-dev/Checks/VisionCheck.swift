@@ -110,7 +110,9 @@ import UniformTypeIdentifiers
     let (fresh, fserver) = engine(drafter: true)
     fresh.clear(); fresh.clearPrefixCache()
     let cold = try run(fresh, fserver, c3)
-    check(hit.cached >= span.upperBound - 64, "resumed at \(hit.cached) (\(hit.source)), past the image's start \(span.lowerBound)")
+    check(
+        hit.cached >= span.upperBound - 64,
+        "resumed at \(hit.cached) (\(hit.source)), past the image's start \(span.lowerBound)")
     check(hit.tokens == cold.tokens && hit.fp == cold.fp, "tokens and prompt logits = fresh engine")
 
     // 3. Another image of the same size: no hit past its first token.
@@ -141,7 +143,9 @@ import UniformTypeIdentifiers
         let x = try run(nd, nserver, a), y = try run(fresh, fserver, a)
         check(x.tokens == y.tokens && x.fp == y.fp, "same tokens and prompt logits")
     }
-    if !failures.isEmpty { throw UsageError("visioncheck: \(failures.count) failed: \(failures.joined(separator: "; "))") }
+    if !failures.isEmpty {
+        throw UsageError("visioncheck: \(failures.count) failed: \(failures.joined(separator: "; "))")
+    }
     print("visioncheck: OK")
 }
 

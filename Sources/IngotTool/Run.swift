@@ -33,7 +33,8 @@ import Metal
     if imagePaths.isEmpty {
         messages.append(.object([("role", .string("user")), ("content", .string(text))]))
     } else {
-        let parts = imagePaths.map { _ in JSONValue.object([("type", .string("image"))]) }
+        let parts =
+            imagePaths.map { _ in JSONValue.object([("type", .string("image"))]) }
             + [.object([("type", .string("text")), ("text", .string(text))])]
         messages.append(.object([("role", .string("user")), ("content", .array(parts))]))
     }
@@ -51,10 +52,12 @@ import Metal
         guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
             throw UsageError("--image: \(model) has no vision tower")
         }
-        let v = VisionServeOptions(directory: dir, config: vc, maxPixels: args.opts["image-max-pixels"].flatMap { Int($0) })
+        let v = VisionServeOptions(
+            directory: dir, config: vc, maxPixels: args.opts["image-max-pixels"].flatMap { Int($0) })
         vopts = v
         for p in imagePaths {
-            let rgb = try ImagePrep.decode(try Data(contentsOf: URL(fileURLWithPath: (p as NSString).expandingTildeInPath)))
+            let rgb = try ImagePrep.decode(
+                try Data(contentsOf: URL(fileURLWithPath: (p as NSString).expandingTildeInPath)))
             prepared.append(try ImagePrep.prepare(rgb, v.prep))
         }
         ids = try VisionPrompt.expand(ids: ids, images: prepared, pad: v.imageToken, merge: v.merge).ids

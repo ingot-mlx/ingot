@@ -40,7 +40,9 @@ public enum ImageKey {
         var s: UInt64
         init(_ h: [UInt8]) {
             var x: UInt64 = 0x9E37_79B9_7F4A_7C15
-            for (i, b) in h.enumerated() { x ^= UInt64(b) << UInt64((i % 8) * 8); if i % 8 == 7 { x = x &* 0x100_0000_01B3 } }
+            for (i, b) in h.enumerated() {
+                x ^= UInt64(b) << UInt64((i % 8) * 8); if i % 8 == 7 { x = x &* 0x100_0000_01B3 }
+            }
             s = x
         }
         mutating func next() -> UInt64 {
@@ -99,6 +101,7 @@ extension HybridModel {
         e.setBuffer(ir.map, offset: 0, index: 2)
         e.setBytes(&p, length: MemoryLayout.size(ofValue: p), index: 3)
         e.dispatchThreads(
-            MTLSize(width: hidden, height: rows, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+            MTLSize(width: hidden, height: rows, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     }
 }

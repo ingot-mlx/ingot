@@ -33,7 +33,9 @@ public enum VisionPrompt {
             out += ImageKey.words(hash: key, count: n, video: video)
             k += 1
         }
-        guard k == images.count else { throw ImagePrepError.decode("\(images.count) images but \(k) pads in the prompt") }
+        guard k == images.count else {
+            throw ImagePrepError.decode("\(images.count) images but \(k) pads in the prompt")
+        }
         return (out, placed)
     }
 }

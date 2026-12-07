@@ -126,7 +126,8 @@ public final class ChatServer: @unchecked Sendable {
         if let parts, !parts.isEmpty, let v = vision {
             var notes: [String] = []
             let prepared = try Self.loadImages(parts, v) { notes.append($0) }
-            let (keyIds, places) = try VisionPrompt.expand(ids: ids, images: prepared, pad: v.imageToken, merge: v.merge)
+            let (keyIds, places) = try VisionPrompt.expand(
+                ids: ids, images: prepared, pad: v.imageToken, merge: v.merge)
             ids = keyIds
             images = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
             for n in notes { log(n) }
@@ -277,7 +278,9 @@ public final class ChatServer: @unchecked Sendable {
             else { return try text(c) }
             var out: [JSONValue] = []
             for p in parts {
-                if let t = p.string { out.append(.object([("type", .string("text")), ("text", .string(t))])); continue }
+                if let t = p.string {
+                    out.append(.object([("type", .string("text")), ("text", .string(t))])); continue
+                }
                 switch p["type"]?.string ?? "text" {
                 case "text", "input_text":
                     guard let t = p["text"]?.string else { throw APIError(400, "text part without text") }

@@ -26,8 +26,9 @@ public struct VisionServeOptions: Sendable {
         imageToken = UInt32(config.imageToken)
         merge = config.merge
         prep.patch = config.patch; prep.temporalPatch = config.temporalPatch; prep.merge = config.merge
-        if let o = (try? JSONSerialization.jsonObject(
-            with: Data(contentsOf: directory.appendingPathComponent("preprocessor_config.json")))) as? [String: Any]
+        if let o =
+            (try? JSONSerialization.jsonObject(
+                with: Data(contentsOf: directory.appendingPathComponent("preprocessor_config.json")))) as? [String: Any]
         {
             let size = o["size"] as? [String: Any]
             if let v = (size?["shortest_edge"] ?? o["min_pixels"]) as? Int { prep.minPixels = v }
@@ -85,7 +86,8 @@ extension ChatServer {
             guard let comma = url.firstIndex(of: ","), url[..<comma].hasSuffix(";base64") else {
                 throw APIError(400, "\(tag): data URLs must be base64 (data:image/png;base64,…)")
             }
-            guard let d = Data(base64Encoded: String(url[url.index(after: comma)...]), options: .ignoreUnknownCharacters)
+            guard
+                let d = Data(base64Encoded: String(url[url.index(after: comma)...]), options: .ignoreUnknownCharacters)
             else { throw APIError(400, "\(tag): invalid base64") }
             return d
         }
@@ -114,8 +116,12 @@ extension ChatServer {
             return try out.get()
         }
         let path = url.hasPrefix("file://") ? (URL(string: url)?.path ?? "") : url
-        guard path.hasPrefix("/") else { throw APIError(400, "\(tag): URL must be data:, http(s)://, file:// or a path") }
-        guard let d = FileManager.default.contents(atPath: path) else { throw APIError(400, "\(tag): cannot read \(path)") }
+        guard path.hasPrefix("/") else {
+            throw APIError(400, "\(tag): URL must be data:, http(s)://, file:// or a path")
+        }
+        guard let d = FileManager.default.contents(atPath: path) else {
+            throw APIError(400, "\(tag): cannot read \(path)")
+        }
         return d
     }
 }

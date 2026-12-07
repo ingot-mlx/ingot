@@ -103,7 +103,7 @@ import IngotServe
 @MainActor func visionGen(casePath: String, root: URL, cfg prep: VisionPrepConfig) throws {
     let model = try args.required("model", modelHelp)
     let nGen = args.int("gen", 64)
-    let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: casePath))) as! [String: Any]
+    let obj = try jsonFile(casePath)
     let (dir, cfg, ctx) = try loadModelFiles(model)
     guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
         throw UsageError("\(model): no vision_config")
@@ -126,7 +126,7 @@ import IngotServe
         let info = try ChatModelInfo(directory: dir)
         var out: [JSONValue] = []
         for m in msgs {
-            var o: [(String, JSONValue)] = [("role", .string(m["role"] as! String))]
+            var o: [(String, JSONValue)] = [("role", .string(try field(m, "role", as: String.self)))]
             if let parts = m["content"] as? [[String: Any]] {
                 var ps: [JSONValue] = []
                 for p in parts {
@@ -148,15 +148,15 @@ import IngotServe
         }
         single = try info.prompt(messages: out, kwargs: kw).ids.map { UInt32($0) }
     } else {
-        let r = (obj["ids"] as! [Int]).map { UInt32($0) }
+        let r = (try field(obj, "ids", as: [Int].self)).map { UInt32($0) }
         ref = r
         var i = 0
-        for im in obj["images"] as! [[String: Any]] {
-            let start = im["start"] as! Int, n = im["tokens"] as! Int
+        for im in try field(obj, "images", as: [[String: Any]].self) {
+            let start = try field(im, "start", as: Int.self), n = try field(im, "tokens", as: Int.self)
             single += r[i..<start]
             single.append(UInt32(vc.imageToken))
             i = start + n
-            prepared.append(try load(im["path"] as! String))
+            prepared.append(try load(try field(im, "path", as: String.self)))
         }
         single += r[i...]
     }
@@ -169,7 +169,9 @@ import IngotServe
         options: genMemOptions(maxCtx: maxCtx, drafter: !args.flags.contains("no-drafter")))
     let m = try HybridModel(
         ctx: ctx, store: store, config: cfg, maxCtx: maxCtx, chunkRows: plan.chunkRows,
-        options: try { var o = try engineOptions(cfg); applyPlan(&o, plan); return o }())
+        options: try {
+            var o = try engineOptions(cfg); applyPlan(&o, plan); return o
+        }())
     let dr = args.flags.contains("no-drafter") ? nil : try openModelDrafter(ctx, dir, cfg, m)
     let eng = InferenceEngine(model: m, drafter: dr, maxSnapshots: 0, prefixCacheBytes: 0)
     eng.vision = try VisionTower(ctx: ctx, store: store, config: vc)
@@ -179,9 +181,11 @@ import IngotServe
     let r = try eng.generate(
         prompt: ids, maxTokens: nGen, sampling: SamplingParams(temperature: 0), stopTokens: m.eosSet)
     let toks = r.stats.tokens
-    print(String(format: "gen: prompt %d tokens (%d images, tower %.0f ms), prefill %.2f s, %d tokens, decode %.1f tok/s",
-                 ids.count, r.visionImages, r.visionSeconds * 1000, r.prefillSeconds, toks.count,
-                 r.stats.decodeSeconds > 0 ? Double(toks.count - 1) / r.stats.decodeSeconds : 0))
+    print(
+        String(
+            format: "gen: prompt %d tokens (%d images, tower %.0f ms), prefill %.2f s, %d tokens, decode %.1f tok/s",
+            ids.count, r.visionImages, r.visionSeconds * 1000, r.prefillSeconds, toks.count,
+            r.stats.decodeSeconds > 0 ? Double(toks.count - 1) / r.stats.decodeSeconds : 0))
     print("ids: \(toks.map(String.init).joined(separator: ","))")
     let stem = URL(fileURLWithPath: casePath).deletingPathExtension().path
     if let d = try? Data(contentsOf: URL(fileURLWithPath: stem + "_gen_f32.json")),
@@ -218,7 +222,8 @@ import IngotServe
 /// margin there (a small margin is a tie, not an error).
 @MainActor func cmdVisionKL() throws {
     let model = try args.required("model", modelHelp)
-    let cases = try args.required("cases", "--cases ref/out/vision-<x>/<case>.json,…").split(separator: ",").map(String.init)
+    let cases = try args.required("cases", "--cases ref/out/vision-<x>/<case>.json,…").split(separator: ",").map(
+        String.init)
     let n = args.int("n", 64)
     let root = URL(fileURLWithPath: args.str("root", "ref"))
     let (dir, cfg, ctx) = try loadModelFiles(model)
@@ -228,8 +233,8 @@ import IngotServe
     let store = try SafetensorsStore(directory: dir)
     var lens: [Int] = []
     for c in cases {
-        let o = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: c))) as! [String: Any]
-        lens.append((o["ids"] as! [Int]).count)
+        let o = try jsonFile(c)
+        lens.append((try field(o, "ids", as: [Int].self)).count)
     }
     let m = try HybridModel(
         ctx: ctx, store: store, config: cfg, maxCtx: (lens.max() ?? 0) + n + 64, options: try engineOptions(cfg))
@@ -245,21 +250,23 @@ import IngotServe
     }
     var all: [Double] = [], agreeAll = 0, big: [String] = []
     for c in cases {
-        let o = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: c))) as! [String: Any]
-        let ids = (o["ids"] as! [Int]).map { UInt32($0) }
+        let o = try jsonFile(c)
+        let ids = (try field(o, "ids", as: [Int].self)).map { UInt32($0) }
         let stem = URL(fileURLWithPath: c).deletingPathExtension().path
         let name = URL(fileURLWithPath: stem).lastPathComponent
         var prep = VisionPrepConfig()
         if let v = o["min_pixels"] as? Int { prep.minPixels = v }
         if let v = o["max_pixels"] as? Int { prep.maxPixels = v }
         var places: [PromptImage] = [], items: [(image: PromptImage, rows: [Float])] = []
-        for im in o["images"] as! [[String: Any]] {
-            let path = im["path"] as! String
+        for im in try field(o, "images", as: [[String: Any]].self) {
+            let path = try field(im, "path", as: String.self)
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
             let p = try ImagePrep.prepare(try ImagePrep.decode(try Data(contentsOf: url)), prep)
             let pi = PromptImage(
-                start: im["start"] as! Int, grid: (p.grid.t, p.grid.h / vc.merge, p.grid.w / vc.merge), key: [])
-            precondition(pi.tokens == im["tokens"] as! Int)
+                start: try field(im, "start", as: Int.self), grid: (p.grid.t, p.grid.h / vc.merge, p.grid.w / vc.merge),
+                key: [])
+            let want = try field(im, "tokens", as: Int.self)
+            precondition(pi.tokens == want)
             places.append(pi)
             items.append((pi, try tower.encode(p).rows))
         }
@@ -293,12 +300,29 @@ import IngotServe
             }
         }
         all += kls; agreeAll += agree
-        print(String(format: "%@ (%d tok, %d images): KL mean %.5f, max %.4f, top-1 %d/%d", name, ids.count,
-                     places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
+        print(
+            String(
+                format: "%@ (%d tok, %d images): KL mean %.5f, max %.4f, top-1 %d/%d", name, ids.count,
+                places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
     }
     let s = all.sorted()
-    print(String(format: "all: %d positions, KL mean %.5f, median %.5f, p99 %.4f, max %.4f, top-1 %.1f %%", all.count,
-                 all.reduce(0, +) / Double(all.count), s[s.count / 2], s[min(s.count - 1, s.count * 99 / 100)],
-                 s.last!, 100 * Double(agreeAll) / Double(all.count)))
+    print(
+        String(
+            format: "all: %d positions, KL mean %.5f, median %.5f, p99 %.4f, max %.4f, top-1 %.1f %%", all.count,
+            all.reduce(0, +) / Double(all.count), s[s.count / 2], s[min(s.count - 1, s.count * 99 / 100)],
+            s.last!, 100 * Double(agreeAll) / Double(all.count)))
     if !big.isEmpty { print("KL > 0.1 (reference top1 − top2 margin): " + big.joined(separator: ", ")) }
+}
+
+/// A JSON file's top-level object.
+func jsonFile(_ path: String) throws -> [String: Any] {
+    guard let o = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
+    else { throw UsageError("\(path): not a JSON object") }
+    return o
+}
+
+/// `o[key]` as a `T`, or a usage error naming the key.
+func field<T>(_ o: [String: Any], _ key: String, as _: T.Type) throws -> T {
+    guard let v = o[key] as? T else { throw UsageError("JSON: no \(key) (\(T.self))") }
+    return v
 }

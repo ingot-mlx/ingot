@@ -83,7 +83,8 @@ import Testing
             }
             let (pos, delta) = MRope.positions(count: ids.count, images: images)
             #expect(
-                pos.map { Int($0.0) } == want[0] && pos.map { Int($0.1) } == want[1] && pos.map { Int($0.2) } == want[2])
+                pos.map { Int($0.0) } == want[0] && pos.map { Int($0.1) } == want[1] && pos.map { Int($0.2) } == want[2]
+            )
             #expect(delta == wantDelta)
         }
     }
