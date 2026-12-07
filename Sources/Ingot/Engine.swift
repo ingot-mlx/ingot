@@ -120,7 +120,7 @@ public final class InferenceEngine {
     /// entry).
     public var vision: VisionTower?
     public var pendingImages: [EngineImage] = []
-    public struct EngineImage {
+    public struct EngineImage: Sendable {
         public var prompt: PromptImage
         public var image: PreparedImage
         public init(prompt: PromptImage, image: PreparedImage) { self.prompt = prompt; self.image = image }
