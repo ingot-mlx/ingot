@@ -157,10 +157,11 @@ public final class ExpertStream: @unchecked Sendable {
     }
     public internal(set) var stats = Stats()
     let statsLock = NSLock()
-    /// The longest GPU wait for the CPU's answer since the last `takeLongestAnswerMs` (an upper bound per job: from
-    /// the later of its queuing and the previous answer, to its answer; `statsLock`). macOS stops a command buffer
-    /// whose wait for the CPU passes ~5 s (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit
-    /// the checks hold it to. `resetStats` does not clear it.
+    /// The longest GPU wait for the CPU's answer since the last `takeLongestAnswerMs` (per job, from the GPU's signal
+    /// to its answer: the spin's end when the thread waited for the signal, otherwise the later of its queuing and the
+    /// previous answer, an upper bound; `statsLock`). macOS stops a command buffer whose wait for the CPU passes ~5 s
+    /// (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks hold it to. `resetStats`
+    /// does not clear it.
     var longestAnswerNs: UInt64 = 0
     /// When the CPU thread last answered `event` (its own).
     var lastAnswerNs: UInt64 = 0

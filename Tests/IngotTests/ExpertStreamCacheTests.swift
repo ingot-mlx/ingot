@@ -205,6 +205,22 @@ import Testing
         #expect(s.takeLongestAnswerMs() == 0)
     }
 
+    @Test func testWaitStartsAtTheSignal() throws {
+        // The GPU signals 50 ms after the job is queued (encoded ahead, e.g. behind a prefill): only the 3 ms from the
+        // signal to the answer are a wait.
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        s.nextValue += 2
+        let v = s.nextValue - 1
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: { usleep(3000) }, ahead: false)))
+        usleep(50000)
+        s.event.signaledValue = v
+        while s.event.signaledValue < v + 1 { usleep(100) }
+        let ms = s.takeLongestAnswerMs()
+        #expect(ms >= 3 && ms < 50, "\(ms) ms")
+    }
+
     @Test func tooSmallCacheIsRejected() throws {
         // Fewer than two layers' worth of slots (ring + one layer): the error --expert-cache-gb reports.
         #expect(throws: SafetensorsError.self) { try Fixture(layers: 3, experts: 8, slots: 15) }
