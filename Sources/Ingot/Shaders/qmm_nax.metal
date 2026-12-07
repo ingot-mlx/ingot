@@ -165,3 +165,7 @@ template [[host_name("qmm_t_nax_f32_b8_g64")]] [[kernel]] void qmm_t_nax<8, 64, 
 template [[host_name("qmm_t_nax_f32_bf16")]] [[kernel]] void qmm_t_nax<16, 64, float>(
     const device half*, const device uint*, const device bfloat*, const device bfloat*, device float*,
     constant QmmParams&, uint3, uint, ushort, ushort);
+// Accumulating: the low half of a compensated input (vision tower, zv_vision.metal).
+template [[host_name("qmm_t_nax_f32_bf16_acc")]] [[kernel]] void qmm_t_nax<16, 64, float, true>(
+    const device half*, const device uint*, const device bfloat*, const device bfloat*, device float*,
+    constant QmmParams&, uint3, uint, ushort, ushort);

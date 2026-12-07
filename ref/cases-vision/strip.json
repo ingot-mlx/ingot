@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/strip.png"}, {"type": "text", "text": "Transcribe the text exactly."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

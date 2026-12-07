@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/document.png"}, {"type": "text", "text": "When is the next meeting, and how much did the extra GPU hours cost?"}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

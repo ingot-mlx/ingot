@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/screenshot.png"}, {"type": "text", "text": "What error does this build log show? Quote the file and line."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

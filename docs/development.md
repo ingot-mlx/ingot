@@ -113,6 +113,19 @@ cd ref && uv venv -p 3.13 .venv-qwen4 && uv pip install -p .venv-qwen4/bin/pytho
 .venv-qwen4/bin/python qwen4_ref.py gen_ref.py --model <dir> --pdir prompts-qwen4 --out gen-qwen4 --prompt 512
 ```
 
+Images are checked against `ref/qwen4_vision_ref.py`, which runs in the same venv with mlx-vlm 0.8.3 added
+(its preprocessing and tower; the language model is still mlx-lm's): `uv pip install -p .venv-qwen4/bin/python
+mlx-vlm==0.8.3`. Its `ref` mode writes, per case of `ref/cases-vision/` (messages with image parts), the prompt ids
+and images, the uint8 resized image and fp32 patches (what `ingot-dev vision` compares byte for byte), the tower's
+output (fp32, on the CPU: MLX's fp32 matmuls on the GPU are not exact) and the fp32 greedy with its logits:
+
+```sh
+.venv-qwen4/bin/python -I vision_photos.py          # public-domain photos of the KL set into out/vision-photos
+.venv-qwen4/bin/python qwen4_ref.py qwen4_vision_ref.py ref --model <dir> --vision <dir>/model-vision.safetensors \
+    --case cases-vision/chart.json cases-vision/multi.json --out out/vision-qwen4 --n 64 --f32
+../.build/release/ingot-dev vision --model <dir> --case out/vision-qwen4/chart.json       # preprocessing and tower
+```
+
 The scripts, in `ref/`:
 
 - `prompts.py`: tokenized prompts (`chat`, `512`, `4K`, `16K`, `32K`) with a model's chat template into
@@ -123,6 +136,8 @@ The scripts, in `ref/`:
 - `tok_ref.py`, `serve_ref.py`, `tool_ref.py`: vectors for the tokenizer, template and tool-call tests.
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the
   toy models, and the time to the first token of a second turn with `ingot serve` running.
+- `qwen4_vision_ref.py`, `vision_images.py`, `vision_photos.py`, `vision_vectors.py`: images (above); the image set
+  of `vision/` (drawn, no license) and the test vectors of `VisionPrepTests`.
 - Per-family references for pieces mlx-lm does not cover the same way (`lfm3_ref.py`, `yarn_ref.py`, `mxfp4_ref.py`,
   `flashnext/harness.py`, `qwen4_ref.py`: mlx-lm main's qwen4 with the n-gram tables read by rows from the file, …).
 
@@ -172,6 +187,7 @@ Generated ids go to `ref/out/gen/<prompt>_ingot_<mode>.json`.
 | `kl` | KL against the exact path (default) or mlx-lm (`--ref mlx`, `mlx-f32`, `mlx-prefix`) |
 | `rowscal` | calibrates the confidence-based verification rows on this Mac and writes `ingot-rows.json` |
 | `fncheck`, `fnprof` | Flash-Next against its harness; per-piece kernel profile |
+| `vision` | images: preprocessing byte for byte against the reference's prompt files (`--case`) and the vision tower against its fp32 output (`--model`) |
 
 ## Verification rows
 
