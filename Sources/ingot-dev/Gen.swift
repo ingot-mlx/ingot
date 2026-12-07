@@ -157,6 +157,14 @@ import Metal
             rows: logitRows)
     }
     if !check && failures.contains(where: { $0.hasPrefix("golden") }) { exit(1) }
+    if let es = m.expertStream {
+        // macOS stops a command buffer whose wait for the CPU passes ~5 s: the expert thread must answer well within it.
+        let ms = es.takeLongestAnswerMs()
+        print(String(format: "  longest GPU wait for the CPU: %.1f ms (budget %.0f)", ms, ExpertStream.answerBudgetMs))
+        if check && ms > ExpertStream.answerBudgetMs {
+            failures.append(String(format: "GPU wait for the CPU %.0f ms", ms))
+        }
+    }
     if check {
         if failures.isEmpty {
             print(checkSummary(prompts: prompts.count, noDrafter: noDrafter, mlxCompared: mlxCompared))

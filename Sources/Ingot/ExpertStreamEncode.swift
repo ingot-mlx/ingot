@@ -77,7 +77,9 @@ extension ExpertStream {
         return cb.makeComputeCommandEncoder()!
     }
 
-    func enqueue(_ j: Job) {
+    func enqueue(_ j0: Job) {
+        var j = j0
+        j.queuedNs = DispatchTime.now().uptimeNanoseconds
         jobLock.lock()
         jobs.append(j)
         jobLock.unlock()

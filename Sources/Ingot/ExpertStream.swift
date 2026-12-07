@@ -116,6 +116,8 @@ public final class ExpertStream: @unchecked Sendable {
         let kind: JobKind
         /// Prefill: `done` value that frees its ring slots (0 in decode).
         var pf: UInt64 = 0
+        /// When it was queued (uptime ns; `enqueue`): the GPU cannot signal it earlier.
+        var queuedNs: UInt64 = 0
     }
     var jobs: [Job] = []
     let jobLock = NSLock()
@@ -155,6 +157,23 @@ public final class ExpertStream: @unchecked Sendable {
     }
     public internal(set) var stats = Stats()
     let statsLock = NSLock()
+    /// The longest GPU wait for the CPU's answer since the last `takeLongestAnswerMs` (an upper bound per job: from
+    /// the later of its queuing and the previous answer, to its answer; `statsLock`). macOS stops a command buffer
+    /// whose wait for the CPU passes ~5 s (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit
+    /// the checks hold it to. `resetStats` does not clear it.
+    var longestAnswerNs: UInt64 = 0
+    /// When the CPU thread last answered `event` (its own).
+    var lastAnswerNs: UInt64 = 0
+    package static let answerBudgetMs = 1000.0
+
+    /// The longest GPU wait for the CPU since the last call (ms), and starts over.
+    package func takeLongestAnswerMs() -> Double {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        let ms = Double(longestAnswerNs) / 1e6
+        longestAnswerNs = 0
+        return ms
+    }
     var prefetchedKeys = Set<Int>()
     /// Top-k of each row in the wide read into pass-through buffers (0 = the previous read-ahead into the cache;
     /// ExpertWide.swift).

@@ -184,6 +184,27 @@ import Testing
         f.checkTables()
     }
 
+    /// One GPU wait for the CPU through the serving thread, as `signalOnly` and `waitAnswer` encode it: the job is
+    /// queued, the "GPU" signals its value and spins until the thread answers.
+    static func answer(_ s: ExpertStream, work: @escaping () -> Void) {
+        s.nextValue += 2
+        let v = s.nextValue - 1
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: work, ahead: false)))
+        s.event.signaledValue = v
+        while s.event.signaledValue < v + 1 { usleep(100) }
+    }
+
+    @Test func testLongestAnswerTakesAndResets() throws {
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        Self.answer(s) { usleep(3000) }
+        Self.answer(s) { usleep(7000) }
+        let first = s.takeLongestAnswerMs()
+        #expect(first >= 7 && first < ExpertStream.answerBudgetMs, "\(first) ms")
+        #expect(s.takeLongestAnswerMs() == 0)
+    }
+
     @Test func tooSmallCacheIsRejected() throws {
         // Fewer than two layers' worth of slots (ring + one layer): the error --expert-cache-gb reports.
         #expect(throws: SafetensorsError.self) { try Fixture(layers: 3, experts: 8, slots: 15) }

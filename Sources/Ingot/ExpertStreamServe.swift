@@ -68,6 +68,12 @@ extension ExpertStream {
             }
             statsLock.unlock()
             event.signaledValue = job.value + 1
+            let ta = DispatchTime.now().uptimeNanoseconds
+            let wait = ta - max(job.queuedNs, lastAnswerNs)
+            lastAnswerNs = ta
+            statsLock.lock()
+            longestAnswerNs = max(longestAnswerNs, wait)
+            statsLock.unlock()
             if let d = deferredPrefetch {
                 deferredPrefetch = nil
                 runPrefetch(d.layer, rows: d.rows, protect: d.protect)

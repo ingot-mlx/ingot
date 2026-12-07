@@ -210,6 +210,11 @@ extension ChatServer {
                         + String(format: "; Metal memory %.2f GB", Double(m.ctx.device.currentAllocatedSize) / 1e9))
             }
             if !st.wallMs.isEmpty { log("[\(job.id)]   " + st.roundSummary) }
+            if let es = m.expertStream {
+                log(
+                    String(
+                        format: "[%@]   longest GPU wait for the CPU %.1f ms", job.id, es.takeLongestAnswerMs()))
+            }
             if let p = m.kvPool, let b = poolBefore, p.grows != b.0 || p.shrinks != b.1 {
                 log(
                     "[\(job.id)]   " + p.describe()
