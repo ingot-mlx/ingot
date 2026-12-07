@@ -12,8 +12,8 @@ import UniformTypeIdentifiers
 ///   2. a second question about the same image: the third request (after the prefix cache's "common" cut) resumes
 ///      past the image and gives the tokens and last prompt logits of the same request on a fresh engine;
 ///   3. another image of the same size: no prefix cache hit past its first token;
-///   4. an agent's turn 2 (the reply and a new message with an image appended): resumes from the live state and
-///      equals the fresh engine;
+///   4. an agent's turn 2 (the reply and a new message with an image appended): resumes past turn 1's image and
+///      equals a fresh engine split at the same point;
 ///   5. with and without the drafter (if the model has one): the same tokens.
 @MainActor func cmdVisionCheck() throws {
     let model = try args.required("model", modelHelp)
@@ -55,16 +55,19 @@ import UniformTypeIdentifiers
         ])
     }
     struct Out { var tokens: [UInt32]; var fp: String; var cached: Int; var source: String; var n: Int }
-    func run(_ eng: InferenceEngine, _ server: ChatServer, _ msgs: [[String: Any]]) throws -> Out {
-        let p = try server.prepared(body: try body(msgs))
+    func run(_ eng: InferenceEngine, _ ids: [UInt32], _ images: [InferenceEngine.EngineImage], max: Int) throws -> Out {
         var fp = ""
         eng.onPromptLogits = { row in fp = rowFingerprint(m, row: row) }
-        eng.pendingImages = p.images
+        eng.pendingImages = images
         let r = try eng.generate(
-            prompt: p.ids, maxTokens: n, sampling: SamplingParams(temperature: 0),
+            prompt: ids, maxTokens: max, sampling: SamplingParams(temperature: 0),
             stopTokens: Set(info.eosIds.map { UInt32($0) }))
         eng.onPromptLogits = nil
-        return Out(tokens: r.stats.tokens, fp: fp, cached: r.cachedTokens, source: r.cacheSource, n: p.ids.count)
+        return Out(tokens: r.stats.tokens, fp: fp, cached: r.cachedTokens, source: r.cacheSource, n: ids.count)
+    }
+    func run(_ eng: InferenceEngine, _ server: ChatServer, _ msgs: [[String: Any]]) throws -> Out {
+        let p = try server.prepared(body: try body(msgs))
+        return try run(eng, p.ids, p.images, max: n)
     }
     var failures: [String] = []
     func check(_ ok: Bool, _ what: String) {
@@ -122,17 +125,28 @@ import UniformTypeIdentifiers
     let otherCold = try run(fresh, fserver, [user(png2, "Is there any text in this image? Answer briefly.")])
     check(other.tokens == otherCold.tokens && other.fp == otherCold.fp, "tokens and prompt logits = fresh engine")
 
-    // 4. Agent turn 2: reply and a new image appended; resumes from the live state.
+    // 4. Agent turn 2: reply and a new image appended; resumes past turn 1's image.
     print("4. turn 2 with a new image")
     eng.clear(); eng.clearPrefixCache()
     let t1 = try run(eng, server, a)
     let reply = info.tokenizer.decode(t1.tokens.filter { !info.eosIds.contains(Int($0)) }.map { Int($0) })
     let t2msgs = a + [["role": "assistant", "content": reply], user(png2, "And this one?")]
     let t2 = try run(eng, server, t2msgs)
+    // The template rewrites the reply (no thinking), so turn 2 resumes from the snapshot at turn 1's generation
+    // start, a cut not aligned to 64: the reference is a fresh engine split at the same point (prefixcache's step 5;
+    // the chunked GDN rounds differently from reading the whole prompt).
+    let p2 = try server.prepared(body: try body(t2msgs))
+    let k = t2.cached
     fresh.clear(); fresh.clearPrefixCache()
-    let t2cold = try run(fresh, fserver, t2msgs)
-    check(t2.cached >= t1.n, "resumed at \(t2.cached) (\(t2.source)) of \(t2.n), past turn 1's \(t1.n)")
-    check(t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine")
+    _ = try run(
+        fresh, Array(p2.ids[..<(k + 1)]), p2.images.filter { $0.prompt.start + $0.prompt.tokens <= k + 1 }, max: 1)
+    fresh.forgetLiveOnly()
+    let t2cold = try run(fresh, p2.ids, p2.images, max: n)
+    check(
+        k >= img.prompt.start + img.prompt.tokens && t2.source != "none",
+        "resumed at \(k) (\(t2.source)) of \(t2.n), past turn 1's image (turn 1: \(t1.n) tokens)")
+    check(t2cold.cached == k, "the reference resumed at the same point (\(t2cold.cached), \(t2cold.source))")
+    check(t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine split there")
 
     // 5. With and without the drafter.
     if dr != nil {
