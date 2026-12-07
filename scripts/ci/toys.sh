@@ -274,7 +274,8 @@ toy_vision() {
         [ -f "ref/out/vision-qwen4/jpeg-$c.json" ] || continue
         step "vision-jpeg-$c (ImageIO against PIL's libjpeg)"
         local mean
-        mean=$("$DEV" vision --case "ref/out/vision-qwen4/jpeg-$c.json" 2>&1 \
+        # ingot-dev vision exits 1 when the pixels differ, which JPEG decoders do: only the mean counts here
+        mean=$({ "$DEV" vision --case "ref/out/vision-qwen4/jpeg-$c.json" 2>&1 || true; } \
             | sed -n 's/.*mean |diff| \([0-9.]*\),.*/\1/p' | head -n 1)
         [ -n "$mean" ] || mean=0
         awk -v m="$mean" -v l="$VISION_JPEG_MAX_MEAN" 'BEGIN { exit !(m <= l) }' \
