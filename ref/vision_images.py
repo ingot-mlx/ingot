@@ -134,7 +134,7 @@ def pie():
     d = ImageDraw.Draw(im)
     parts = [("Rent", 45, "#4e79a7"), ("Food", 25, "#f28e2b"), ("Transport", 15, "#e15759"), ("Other", 15, "#76b7b2")]
     a0 = 0
-    for name, v, c in parts:
+    for _name, v, c in parts:
         a1 = a0 + v * 3.6
         d.pieslice((40, 80, 420, 460), a0, a1, fill=c)
         a0 = a1

@@ -233,7 +233,7 @@ def run_case(a, case_path, tower, model):
             for p, (pt, g, r), (s, n) in zip(imgs, pre, spans)],
             "positions": MRoPE.POS.tolist()}
         json.dump(info, open(os.path.join(a.out, f"{name}.json"), "w"))
-        for i, (pt, g, r) in enumerate(pre):
+        for i, (pt, _g, r) in enumerate(pre):
             np.save(os.path.join(a.out, f"{name}_img{i}_resized.npy"), r)
             np.save(os.path.join(a.out, f"{name}_img{i}_patches.npy"), pt)
         print(name, len(ids), "tokens,", [(g, n) for g, (s, n) in zip(grids, spans)], flush=True)
