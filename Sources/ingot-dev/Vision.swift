@@ -63,8 +63,10 @@ import IngotCLI
                     dd += d * d; rr += Double(b) * Double(b); xy += Double(a) * Double(b); xx += Double(a) * Double(a)
                     maxa = max(maxa, abs(d))
                 }
-                print(String(format: "  tower: %.1f ms GPU, rel. error %.2e, cosine %.7f, max |diff| %.3g", gpu,
-                             (dd / rr).squareRoot(), xy / (xx * rr).squareRoot(), maxa))
+                print(
+                    String(
+                        format: "  tower: %.1f ms GPU, rel. error %.2e, cosine %.7f, max |diff| %.3g", gpu,
+                        (dd / rr).squareRoot(), xy / (xx * rr).squareRoot(), maxa))
             } else {
                 print(String(format: "  tower: %.1f ms GPU (no reference %@)", gpu, refURL.lastPathComponent))
             }
@@ -76,8 +78,10 @@ import IngotCLI
                 let d = abs(Int(a) - Int(b))
                 n += 1; sum += d; maxd = max(maxd, d)
             }
-            print(String(format: "  resized: %d of %d bytes differ (%.2f %%), mean |diff| %.3f, max %d", n, ref.count,
-                         100 * Double(n) / Double(ref.count), Double(sum) / Double(ref.count), maxd))
+            print(
+                String(
+                    format: "  resized: %d of %d bytes differ (%.2f %%), mean |diff| %.3f, max %d", n, ref.count,
+                    100 * Double(n) / Double(ref.count), Double(sum) / Double(ref.count), maxd))
         }
     }
     if bad > 0 { throw UsageError("vision: \(bad) image(s) differ from the reference") }

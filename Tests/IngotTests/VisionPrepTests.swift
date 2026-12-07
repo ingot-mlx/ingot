@@ -18,12 +18,18 @@ import Testing
 
     static func sha(_ b: [UInt8]) -> String { SHA256.hash(data: Data(b)).map { String(format: "%02x", $0) }.joined() }
 
+    static func int(_ r: [String: Any], _ k: String) throws -> Int { try #require(r[k] as? Int, "\(k)") }
+    static func ints(_ r: [String: Any], _ k: String) throws -> [Int] { try #require(r[k] as? [Int], "\(k)") }
+    static func grid(_ r: [String: Any], _ k: String) throws -> [[Int]] { try #require(r[k] as? [[Int]], "\(k)") }
+    static func str(_ r: [String: Any], _ k: String) throws -> String { try #require(r[k] as? String, "\(k)") }
+
     @Test func smartResizeMatchesReference() throws {
         let rows = try #require(try Self.vectors()["smart_resize"] as? [[String: Any]])
         #expect(rows.count >= 10)
         for r in rows {
-            let h = r["h"] as! Int, w = r["w"] as! Int, mn = r["min"] as! Int, mx = r["max"] as! Int
-            let want = r["out"] as! [Int]
+            let h = try Self.int(r, "h"), w = try Self.int(r, "w"), mn = try Self.int(r, "min"),
+                mx = try Self.int(r, "max")
+            let want = try Self.ints(r, "out")
             let (gh, gw) = try ImagePrep.smartResize(height: h, width: w, factor: 32, minPixels: mn, maxPixels: mx)
             #expect([gh, gw] == want, "\(h)x\(w) in [\(mn), \(mx)]")
         }
@@ -37,25 +43,24 @@ import Testing
         let rows = try #require(try Self.vectors()["resize"] as? [[String: Any]])
         #expect(rows.count >= 6)
         for r in rows {
-            let w = r["w"] as! Int, h = r["h"] as! Int, W = r["W"] as! Int, H = r["H"] as! Int
-            let input = (r["input"] as! [Int]).map { UInt8($0) }
-            #expect(Self.sha(input) == r["input_sha256"] as! String)
+            let w = try Self.int(r, "w"), h = try Self.int(r, "h"), W = try Self.int(r, "W"), H = try Self.int(r, "H")
+            let input = (try Self.ints(r, "input")).map { UInt8($0) }
+            #expect(Self.sha(input) == try Self.str(r, "input_sha256"))
             let out = ImagePrep.resizeBicubic(RGBImage(width: w, height: h, pixels: input), width: W, height: H)
-            #expect(Self.sha(out.pixels) == r["sha256"] as! String, "\(w)x\(h) -> \(W)x\(H)")
+            #expect(Self.sha(out.pixels) == try Self.str(r, "sha256"), "\(w)x\(h) -> \(W)x\(H)")
         }
     }
 
     /// Transparency over white as PIL's alpha_composite.
     @Test func alphaCompositeMatchesPIL() throws {
         let c = try #require(try Self.vectors()["composite"] as? [String: Any])
-        let rgba = (c["rgba"] as! [Int]).map { UInt8($0) }, rgb = (c["rgb"] as! [Int]).map { UInt8($0) }
+        let rgba = (try Self.ints(c, "rgba")).map { UInt8($0) }, rgb = (try Self.ints(c, "rgb")).map { UInt8($0) }
         var out: [UInt8] = []
         for i in stride(from: 0, to: rgba.count, by: 4) {
             for k in 0..<3 { out.append(ImagePrep.overWhite(rgba[i + k], alpha: rgba[i + 3])) }
         }
         #expect(out == rgb)
     }
-
 
     /// ImageIO decodes the PNG set to PIL's pixels (RGB, and alpha over white for transparent.png): the resized
     /// image of each against its SHA-256 in the reference prompt files would need the model; here the decode of a PNG

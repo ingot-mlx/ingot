@@ -145,7 +145,9 @@ public final class VisionTower {
                         let hf = Int(hs[r]), wf = Int(ws[cc])
                         let hc = min(hf + 1, side - 1), wc = min(wf + 1, side - 1)
                         let dh = hs[r] - Float(hf), dw = ws[cc] - Float(wf)
-                        idx += [Int32(hf * side + wf), Int32(hf * side + wc), Int32(hc * side + wf), Int32(hc * side + wc)]
+                        idx += [
+                            Int32(hf * side + wf), Int32(hf * side + wc), Int32(hc * side + wf), Int32(hc * side + wc),
+                        ]
                         wt += [(1 - dh) * (1 - dw), (1 - dh) * dw, dh * (1 - dw), dh * dw]
                     }
                 }
@@ -218,9 +220,10 @@ public final class VisionTower {
         let mchunks = stride(from: 0, to: np / 4, by: CH).map { ($0, min(CH, np / 4 - $0)) }
 
         /// y[0..<rows] = x[r0..<r0 + rows] · Wᵀ (x half [·, K], its low halves `lo` elements further).
-        // swiftlint:disable:next function_parameter_count
-        func gemm(_ e: MTLComputeCommandEncoder, x: MTLBuffer, lo: Int, r0: Int, w: MTLBuffer, rows: Int, N: Int,
-                  K: Int) throws {
+        func gemm(
+            _ e: MTLComputeCommandEncoder, x: MTLBuffer, lo: Int, r0: Int, w: MTLBuffer, rows: Int, N: Int,
+            K: Int
+        ) throws {
             var qp = QmmParams(M: rows, N: N, K: K)
             for pass in 0..<gx {
                 // Pass 1: the low halves, accumulated onto y.
@@ -240,21 +243,27 @@ public final class VisionTower {
             for (i, bf) in [h, w, b, xn].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
             e.setBytes(&p, length: MemoryLayout.size(ofValue: p), index: 4)
             e.dispatchThreadgroups(
-                MTLSize(width: np, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                MTLSize(width: np, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1)
+            )
             e.memoryBarrier(scope: .buffers)
         }
-        /// After a chunk's matmul (y [rows, N]): bias and mode (vt_bias), `of` at row `ofRow`, `o` = hi.
+        // After a chunk's matmul (y [rows, N]): bias and mode (vt_bias), `of` at row `ofRow`, `o` = hi.
         // swiftlint:disable:next function_parameter_count
-        func bias(_ e: MTLComputeCommandEncoder, _ b: MTLBuffer, N: Int, valid: Int, real: Int, rows: Int, mode: Int,
-                  of: MTLBuffer, ofRow: Int, ldo: Int) throws {
-            var p = (UInt32(N), UInt32(valid), UInt32(ldo), UInt32(mode), UInt32(max(0, real)),
-                     UInt32(cg && (mode == 2 || mode == 3) ? hiN : 0))
+        func bias(
+            _ e: MTLComputeCommandEncoder, _ b: MTLBuffer, N: Int, valid: Int, real: Int, rows: Int, mode: Int,
+            of: MTLBuffer, ofRow: Int, ldo: Int
+        ) throws {
+            var p = (
+                UInt32(N), UInt32(valid), UInt32(ldo), UInt32(mode), UInt32(max(0, real)),
+                UInt32(cg && (mode == 2 || mode == 3) ? hiN : 0)
+            )
             e.setComputePipelineState(try ctx.pipeline("vt_bias"))
             for (i, bf) in [y, b, hi].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
             e.setBuffer(of, offset: ofRow * ldo * 4, index: 3)
             e.setBytes(&p, length: MemoryLayout.size(ofValue: p), index: 4)
             e.dispatchThreads(
-                MTLSize(width: N, height: rows, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 4, depth: 1))
+                MTLSize(width: N, height: rows, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 64, height: 4, depth: 1))
             e.memoryBarrier(scope: .buffers)
         }
         let r = try ctx.run { e in
@@ -264,11 +273,13 @@ public final class VisionTower {
                 var dr = (UInt32(D), UInt32(max(0, min(rows, n - r0))))
                 e.setComputePipelineState(try ctx.pipeline("vt_pos"))
                 for (i, bf) in [y, peB, pos].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
-                e.setBuffer(bidx, offset: min(r0, n) * 16, index: 3); e.setBuffer(bwt, offset: min(r0, n) * 16, index: 4)
+                e.setBuffer(bidx, offset: min(r0, n) * 16, index: 3)
+                e.setBuffer(bwt, offset: min(r0, n) * 16, index: 4)
                 e.setBuffer(h, offset: r0 * D * 4, index: 5)
                 e.setBytes(&dr, length: 8, index: 6)
                 e.dispatchThreads(
-                    MTLSize(width: D, height: rows, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 4, depth: 1))
+                    MTLSize(width: D, height: rows, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 64, height: 4, depth: 1))
                 e.memoryBarrier(scope: .buffers)
             }
             for blk in blocks {
@@ -284,8 +295,10 @@ public final class VisionTower {
                         threadsPerThreadgroup: MTLSize(width: 96, height: 2, depth: 1))
                     e.memoryBarrier(scope: .buffers)
                 }
-                var ap = (UInt32(H), UInt32(n), UInt32(np), UInt32(np), Float(1 / Double(c.headDim).squareRoot()),
-                          UInt32(cqk ? qkN : 0), UInt32(cpv ? 1 : 0), UInt32(cg ? np * D : 0), UInt32(c.headDim))
+                var ap = (
+                    UInt32(H), UInt32(n), UInt32(np), UInt32(np), Float(1 / Double(c.headDim).squareRoot()),
+                    UInt32(cqk ? qkN : 0), UInt32(cpv ? 1 : 0), UInt32(cg ? np * D : 0), UInt32(c.headDim)
+                )
                 e.setComputePipelineState(try ctx.pipeline("vt_attn"))
                 for (i, bf) in [qb, kb, vb, ao].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
                 e.setBytes(&ap, length: MemoryLayout.size(ofValue: ap), index: 4)
@@ -300,8 +313,9 @@ public final class VisionTower {
                 try layernorm(e, w: blk.n2w, b: blk.n2b)
                 for (r0, rows) in chunks {
                     try gemm(e, x: xn, lo: np * D, r0: r0, w: blk.fc1W, rows: rows, N: Ip, K: D)
-                    try bias(e, blk.fc1B, N: Ip, valid: c.intermediate, real: n - r0, rows: rows, mode: 2, of: h,
-                             ofRow: 0, ldo: Ip)
+                    try bias(
+                        e, blk.fc1B, N: Ip, valid: c.intermediate, real: n - r0, rows: rows, mode: 2, of: h,
+                        ofRow: 0, ldo: Ip)
                     try gemm(e, x: hi, lo: hiN, r0: 0, w: blk.fc2W, rows: rows, N: D, K: Ip)
                     try bias(e, blk.fc2B, N: D, valid: D, real: n - r0, rows: rows, mode: 1, of: h, ofRow: r0, ldo: D)
                 }
@@ -318,8 +332,10 @@ public final class VisionTower {
                 }
             }
         }
-        let rows = Array(UnsafeBufferPointer(start: out.contents().bindMemory(to: Float.self, capacity: n / 4 * O),
-                                             count: n / 4 * O))
+        let rows = Array(
+            UnsafeBufferPointer(
+                start: out.contents().bindMemory(to: Float.self, capacity: n / 4 * O),
+                count: n / 4 * O))
         return (rows, r.gpu)
     }
 }

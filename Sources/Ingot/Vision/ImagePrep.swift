@@ -164,13 +164,13 @@ public enum ImagePrep {
                 // Source pixel of destination (X, Y).
                 let (sx, sy): (Int, Int)
                 switch o {
-                case 2: (sx, sy) = (w - 1 - X, Y)              // mirror horizontal
-                case 3: (sx, sy) = (w - 1 - X, h - 1 - Y)      // rotate 180
-                case 4: (sx, sy) = (X, h - 1 - Y)              // mirror vertical
-                case 5: (sx, sy) = (Y, X)                      // transpose
-                case 6: (sx, sy) = (Y, h - 1 - X)              // rotate 90 clockwise to display
-                case 7: (sx, sy) = (w - 1 - Y, h - 1 - X)      // transverse
-                default: (sx, sy) = (w - 1 - Y, X)             // 8: rotate 270 clockwise to display
+                case 2: (sx, sy) = (w - 1 - X, Y)  // mirror horizontal
+                case 3: (sx, sy) = (w - 1 - X, h - 1 - Y)  // rotate 180
+                case 4: (sx, sy) = (X, h - 1 - Y)  // mirror vertical
+                case 5: (sx, sy) = (Y, X)  // transpose
+                case 6: (sx, sy) = (Y, h - 1 - X)  // rotate 90 clockwise to display
+                case 7: (sx, sy) = (w - 1 - Y, h - 1 - X)  // transverse
+                default: (sx, sy) = (w - 1 - Y, X)  // 8: rotate 270 clockwise to display
                 }
                 let s = (sy * w + sx) * 3, d = (Y * W + X) * 3
                 out[d] = im.pixels[s]; out[d + 1] = im.pixels[s + 1]; out[d + 2] = im.pixels[s + 2]
