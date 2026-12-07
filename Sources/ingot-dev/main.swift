@@ -23,6 +23,8 @@ let usage = """
       batchcheck   [--prompts 512,4K,chat] [--rows 2,4,8] [--n 32] [--reps R]   batched decode = alone, bit-exact
                    --serve [--rows 2,4] [--seed S]   ingot serve's loop with slots: each turn = alone, turn 2 from live
       fncheck      --model DIR --ref DIR [--layers N] [--gen N]   Flash-Next vs the harness (ref/flashnext/harness.py)
+      vision       --case ref/out/vision-<x>/<case>.json [--model DIR [--dump]]   image preprocessing = the
+                   reference's, byte for byte; with --model the vision tower against the reference's fp32 output
       fnprof       --model DIR [--rows 8] [--pos 4096] [--prefill 2048]       Flash-Next: per-piece kernel profile
     quality:
       kl           [--ref exact|mlx|mlx-f32|mlx-prefix]   KL against the exact path (default) or mlx-lm
@@ -46,6 +48,7 @@ runCommand {
     case "batchcheck": try cmdBatchCheck()
     case "fncheck": try cmdFNCheck()
     case "fnprof": try cmdFNProf()
+    case "vision": try cmdVision()
     // Quality
     case "kl":
         switch args.str("ref", "exact") {

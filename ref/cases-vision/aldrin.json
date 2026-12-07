@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "out/vision-photos/aldrin.png"}, {"type": "text", "text": "Describe the person and the setting."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

@@ -46,16 +46,19 @@
   shapes
   splitcheck
   toymodels
+  vision
 
 ## ingot-dev: own options
   --arch  [value]
   --body  [value]
+  --case  [required]
   --cfgs  [value]
   --check  [flag]
   --cost-prompts  [value]
   --cover  [value]
   --cuts  [value]
   --dir  [value]
+  --dump  [flag]
   --emit  [value]
   --expert-preload  [flag]
   --force  [flag, value]
@@ -70,7 +73,7 @@
   --logits-store  [value]
   --mincore  [flag]
   --mode  [value]
-  --model  [required]
+  --model  [required, value]
   --models  [value]
   --n  [value]
   --no-cold  [flag]
@@ -85,6 +88,7 @@
   --prompts  [value]
   --ref  [value]
   --reps  [value]
+  --root  [value]
   --round-trace  [value]
   --round-trace-out  [value]
   --route-trace  [value]

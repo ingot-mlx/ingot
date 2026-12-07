@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "out/vision-photos/earthrise.png"}, {"type": "text", "text": "Describe this photo and where it was taken from."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

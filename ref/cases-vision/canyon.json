@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "out/vision-photos/canyon.png"}, {"type": "text", "text": "What landscape is this, and what time of day does it look like?"}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

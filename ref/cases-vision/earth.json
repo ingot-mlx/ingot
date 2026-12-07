@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "out/vision-photos/earth.png"}, {"type": "text", "text": "What is shown in this photo? Name the continents you can see."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

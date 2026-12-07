@@ -1,0 +1,1 @@
+{"messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": [{"type": "text", "text": "Describe this picture in two sentences."}, {"type": "image", "image": "vision/scene.png"}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

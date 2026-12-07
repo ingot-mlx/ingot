@@ -149,6 +149,30 @@ ci_fidelity() {
     # the normal limit. A run (n 64): 0.00009 / 0.00171 at 512 / 4K (the 4K one with the QSA selecting: 3989 > 2048
     # tokens), top-1 differing only at mlx-lm margins < 0.14.
     REF_PY="$QWEN4_REF_PY" FID_PY_VERSIONS="" fidelity qwen4 toy-qwen4-moe qwen4
+    fidelity_vision
+}
+
+# toy-qwen4-moe's vision tower (the real vision_config's shape with the ToyCut cuts) against ref/qwen4_vision_ref.py:
+# mlx-vlm 0.8.3's preprocessing (with PIL) byte for byte and its tower, in fp32 on the CPU, within
+# VISION_TOWER_MAX_REL of relative error (the real tower: ~3.3e-4 on the image set; the toy's two cases: two images of
+# the set and three over two turns). CI_REF_PY_QWEN4 needs mlx-vlm (pip install mlx-vlm==0.8.3).
+VISION_TOWER_MAX_REL=4e-4
+fidelity_vision() {
+    local model="$TOYDIR/toy-qwen4-moe" out=ref/out/vision-toy c rel
+    "$QWEN4_REF_PY" -c 'import mlx_vlm' 2>/dev/null \
+        || fail "--toy: CI_REF_PY_QWEN4 has no mlx-vlm (pip install mlx-vlm==0.8.3; see ref/qwen4_vision_ref.py)"
+    run fid-vision-ref sh -c "cd ref && '$QWEN4_REF_PY' qwen4_ref.py qwen4_vision_ref.py tower --model '$model' \
+        --vision '$model/model.safetensors' --case cases-vision/chart.json cases-vision/multi.json \
+        --out out/vision-toy --f32 && '$QWEN4_REF_PY' qwen4_ref.py qwen4_vision_ref.py prompt --model '$model' \
+        --vision '$model/model.safetensors' --case cases-vision/chart.json cases-vision/multi.json --out out/vision-toy"
+    for c in chart multi; do
+        run "fid-vision-$c" "$DEV" vision --model "$model" --case "$out/$c.json"
+        rel=$(sed -n 's/.*rel\. error \([0-9.e+-]*\),.*/\1/p' "$LOG_DIR/fid-vision-$c.log" | sort -g | tail -n 1)
+        [ -n "$rel" ] || fail "fidelity of the toy vision tower: no relative error in $LOG_DIR/fid-vision-$c.log"
+        awk -v r="$rel" -v l="$VISION_TOWER_MAX_REL" 'BEGIN { exit !(r <= l) }' \
+            || fail "toy vision tower: relative error $rel against the fp32 tower (cap $VISION_TOWER_MAX_REL)"
+        echo "toy vision tower ($c): relative error $rel (cap $VISION_TOWER_MAX_REL)"
+    done
 }
 
 # Attention-only toys against mlx-lm fp32 with the engine's int8 KV emulated (ref/kv8_ref.py): the check

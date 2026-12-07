@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/table.png"}, {"type": "text", "text": "What was the total in Q3, and which region grew the most from Q1 to Q4?"}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

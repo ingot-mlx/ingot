@@ -26,6 +26,9 @@ public enum ToyCut {
     public static let lfmDenseI = 2048
     /// Id in the toy tokenizer for a Qwen3.6 id (the added ones 248044… at the end of the toy vocabulary).
     public static func tok(_ qwen: Int) -> Int { qwen - 248_320 + vocab }
+    /// Vision tower of toy-qwen4-moe: 2 blocks of width 128 (2 heads of 64), MLP 200 (padded to 256 like the real
+    /// 4304 to 4352) and an 8×8 learned position grid; patch, merge, temporal patch and output width are the real ones.
+    public static let visionDepth = 2, visionHidden = 128, visionHeads = 2, visionI = 200, visionPositions = 64
 }
 
 /// Copy of the config.json of a real model (ref/toy/real/<name>.json).
@@ -247,6 +250,14 @@ public enum ToyConfig {
         c["eos_token_id"] = [ToyCut.tok(248_046), ToyCut.tok(248_044)]
         c["quantization"] = quant; c["quantization_config"] = quant
         c["ingot_toy"] = ["arch": "qwen4_moe", "seed": seed] as [String: Any]
+        if var v = d.real.json["vision_config"] as? [String: Any] {
+            v["depth"] = ToyCut.visionDepth; v["hidden_size"] = ToyCut.visionHidden; v["num_heads"] = ToyCut.visionHeads
+            v["intermediate_size"] = ToyCut.visionI; v["num_position_embeddings"] = ToyCut.visionPositions
+            v["out_hidden_size"] = d.hidden
+            c["vision_config"] = v
+            c["image_token_id"] = ToyCut.tok(248_056); c["video_token_id"] = ToyCut.tok(248_057)
+            c["vision_start_token_id"] = ToyCut.tok(248_053); c["vision_end_token_id"] = ToyCut.tok(248_054)
+        }
         return c
     }
 

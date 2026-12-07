@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/transparent.png"}, {"type": "text", "text": "Describe the shapes and their colors."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

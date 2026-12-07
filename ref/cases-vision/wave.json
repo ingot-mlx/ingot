@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "out/vision-photos/wave.png"}, {"type": "text", "text": "Describe this artwork."}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

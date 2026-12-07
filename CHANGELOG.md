@@ -6,6 +6,13 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ## [Unreleased]
 
+### Added
+
+- `ingot-dev vision --model DIR --case FILE`: the image preprocessing and the vision tower of a Qwen3-VL-style
+  checkpoint (Qwen4, Qwen3.6 with `vision_config` and `model.visual.*`) against `ref/qwen4_vision_ref.py` (mlx-vlm
+  0.8.3): the resized pixels byte for byte and the tower's relative error against the fp32 tower. Images do not reach
+  prompts yet.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
