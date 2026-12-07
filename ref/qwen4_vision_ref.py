@@ -44,7 +44,8 @@ from mlx_vlm.models.qwen3_vl.vision import VisionModel
 from mlx_vlm.models.qwen4_moe.config import VisionConfig
 from PIL import Image, ImageOps
 
-IMAGE_PAD, VIDEO_PAD = 248056, 248057
+IMAGE_PAD, VIDEO_PAD = 248056, 248057  # Qwen4's; main() takes the model's own from its config.json
+EOS = {248044, 248046}
 MIN_PIXELS, MAX_PIXELS = 65536, 16777216  # preprocessor_config.json of Qwen/Qwen4-35B-A3B (and Qwen3.6)
 
 
@@ -173,6 +174,11 @@ def build(case, model_dir):
         msgs.append(m)
     text = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False, **case.get("kwargs", {}))
     ids = tok.encode(text, add_special_tokens=False)
+    # The toys' tokenizer.json puts its added tokens on ids the padded vocabulary also uses, and the tokenizers
+    # library moves them past it: back to the ids tokenizer.json gives them (no change for a real model).
+    added = json.load(open(os.path.join(model_dir, "tokenizer.json")))["added_tokens"]
+    remap = {tok.convert_tokens_to_ids(t["content"]): t["id"] for t in added}
+    ids = [remap.get(t, t) for t in ids]
     mn, mxp = case.get("min_pixels", MIN_PIXELS), case.get("max_pixels", MAX_PIXELS)
     pre = [preprocess(load_rgb(p), mn, mxp) for p in imgs]
     # Expand each image's single pad into its token count.
@@ -249,7 +255,7 @@ def run_case(a, case_path, tower, model):
         mx.eval(logits)
     if a.mode in ("gen", "ref"):
         # Greedy; its logits (last prompt row and each step's) are those of forcing its own tokens.
-        eos = {248044, 248046}
+        eos = EOS
         out, rows = [], [np.array(logits[0, -1].astype(mx.float32))]
         last = logits[0, -1]
         for _ in range(a.n):
@@ -286,6 +292,13 @@ def main():
     ap.add_argument("--force", help="gen json whose ids are forced (logits mode)")
     ap.add_argument("--chunk", type=int, default=2048)
     a = ap.parse_args()
+    global IMAGE_PAD, VIDEO_PAD, EOS
+    cfg = json.load(open(os.path.join(os.path.expanduser(a.model), "config.json")))
+    IMAGE_PAD = cfg.get("image_token_id", IMAGE_PAD)
+    VIDEO_PAD = cfg.get("video_token_id", VIDEO_PAD)
+    e = cfg.get("eos_token_id", cfg.get("text_config", {}).get("eos_token_id"))
+    if e is not None:
+        EOS = set(e) if isinstance(e, list) else {e}
     tower = model = None
     if a.mode != "prompt":
         tower = load_tower(os.path.expanduser(a.vision), a.tower_bits, a.f32)

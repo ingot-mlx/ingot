@@ -45,9 +45,10 @@ import Testing
         for r in rows {
             let w = try Self.int(r, "w"), h = try Self.int(r, "h"), W = try Self.int(r, "W"), H = try Self.int(r, "H")
             let input = (try Self.ints(r, "input")).map { UInt8($0) }
-            #expect(Self.sha(input) == try Self.str(r, "input_sha256"))
+            let inSha = try Self.str(r, "input_sha256"), outSha = try Self.str(r, "sha256")
+            #expect(Self.sha(input) == inSha)
             let out = ImagePrep.resizeBicubic(RGBImage(width: w, height: h, pixels: input), width: W, height: H)
-            #expect(Self.sha(out.pixels) == try Self.str(r, "sha256"), "\(w)x\(h) -> \(W)x\(H)")
+            #expect(Self.sha(out.pixels) == outSha, "\(w)x\(h) -> \(W)x\(H)")
         }
     }
 
