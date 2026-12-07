@@ -60,7 +60,8 @@ template <bool TREE>
                                  device float*        vs   [[buffer(8)]],   // [AT_KVH, ldkv]
                                  const device uint*   st   [[buffer(9)]],
                                  const device uint*   tree [[buffer(10)]],  // (TREE): depth per row in tree[32 + row]
-                                 const device float*  qkvb [[buffer(12)]]   // [AT_QP] bias (AT_QKVB)
+                                 const device float*  qkvb [[buffer(12)]],  // [AT_QP] bias (AT_QKVB)
+                                 const device int4*   mp   [[buffer(13)]]   // RoPE positions (ac_rope_pos.metal)
                                  AT_RTAB_ARG(11),
                                  uint2 tg [[threadgroup_position_in_grid]],
                                  uint d [[thread_index_in_threadgroup]],
@@ -92,7 +93,7 @@ template <bool TREE>
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (d < AT_ROT && !(p.dyn & AT_DYN_NOPE)) {
             const uint i = d % AT_RH;
-            const float ang = AT_ROPE_ANG(rpos, i);
+            const float ang = AT_ROPE_ANG(rp_at(mp, rpos, i), i);
             const float c = cos(ang), s = sin(ang);
             x = AT_ROPE_SCALE(d < AT_RH ? x * c - xs[d + AT_RH] * s : x * c + xs[d - AT_RH] * s);
         }
@@ -140,7 +141,7 @@ template <bool TREE>
 }
 template [[host_name("vattn_prework_i8")]] [[kernel]] void vattn_prework_i8<false>(const device float*, const device LAB_NWT*,
     const device LAB_NWT*, device half*, device char*, device float*, constant AttnParams&, device char*, device float*,
-    const device uint*, const device uint*, const device float* AT_RTAB_T, uint2, uint, ushort, ushort);
+    const device uint*, const device uint*, const device float*, const device int4* AT_RTAB_T, uint2, uint, ushort, ushort);
 template [[host_name("vattn_prework_i8t")]] [[kernel]] void vattn_prework_i8<true>(const device float*, const device LAB_NWT*,
     const device LAB_NWT*, device half*, device char*, device float*, constant AttnParams&, device char*, device float*,
-    const device uint*, const device uint*, const device float* AT_RTAB_T, uint2, uint, ushort, ushort);
+    const device uint*, const device uint*, const device float*, const device int4* AT_RTAB_T, uint2, uint, ushort, ushort);

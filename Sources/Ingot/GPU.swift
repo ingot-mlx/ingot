@@ -122,6 +122,13 @@ public final class MetalContext: @unchecked Sendable {
     nonisolated(unsafe) private static var used: Set<String> = []
     private static let usedLock = NSLock()
 
+    /// The RoPE position table of a prompt without images (ac_rope_pos.metal: mlen 0, delta 0).
+    public private(set) lazy var ropeZero: MTLBuffer = {
+        let b = device.makeBuffer(length: 16, options: .storageModeShared)!
+        memset(b.contents(), 0, 16)
+        return b
+    }()
+
     /// While a model or its drafter loads, every buffer made here is handed to it (`WeightResidency.capturing`).
     var onBuffer: ((MTLBuffer) -> Void)?
 

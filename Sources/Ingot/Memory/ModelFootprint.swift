@@ -160,6 +160,14 @@ public struct ModelFootprint: Sendable, Equatable {
     /// Sliding-window layers with a ring KV: they do not grow with the context (not in `kvBytesPerToken`); each
     /// one holds `AttentionLayer.ringSize` slots, which depends on the prefill chunk.
     public var windowLayers = 0, window = 0
+    /// Vision tower (models with `vision_config` and its weights): its bf16 weights as loaded (the MLP padded to a
+    /// multiple of 64) and the work of one image of `visionMaxPixels` (VisionTower.scratchBytes); 0 without a tower.
+    public var visionWeightBytes = 0, visionMaxPixels = 4_194_304
+    public var visionScratchBytes: Int {
+        guard visionWeightBytes > 0, let vc = visionConfig else { return 0 }
+        return VisionTower.scratchBytes(vc, patches: visionMaxPixels / (vc.patch * vc.patch))
+    }
+    public var visionConfig: VisionConfig?
     /// Fixed KV of the sliding-window layers for prefill chunks of `chunkRows` rows (0 without them).
     public func kvFixedBytes(chunkRows: Int) -> Int {
         guard windowLayers > 0 else { return 0 }
@@ -294,6 +302,14 @@ public struct ModelFootprint: Sendable, Equatable {
             largestTensorBytes: cfg.family == .qwen4Moe ? q4.largest : w.largest, drafterConfig: dc,
             drafterWeightBytes: db)
         streamable = Self.streamableExperts(cfg, tensors: tensors)
+        if let vc = try VisionConfig.from(configJSON: directory.appendingPathComponent("config.json")) {
+            let vb = tensors.filter { $0.name.hasPrefix("model.visual.") || $0.name.hasPrefix("visual.")
+                || $0.name.hasPrefix("vision_tower.") || $0.name.hasPrefix("model.vision_tower.") }.reduce(0) { $0 + $1.bytes }
+            if vb > 0 {
+                visionConfig = vc
+                visionWeightBytes = vb + 2 * vc.depth * (vc.intermediatePad - vc.intermediate) * vc.hidden * 2
+            }
+        }
         if cfg.family == .qwen4Moe, var st = streamable {
             // Qwen4 MoE always reads its experts through ExpertStream (FlashParts), like Flash-Next: the expert cache
             // takes what is left (all of them, if they fit). The n-gram tables stay on the SSD behind the PLE row cache.

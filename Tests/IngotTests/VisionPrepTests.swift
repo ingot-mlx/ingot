@@ -4,9 +4,9 @@ import Testing
 
 @testable import Ingot
 
-/// Image preprocessing against the reference's own code (ref/vision_vectors.py →
-/// ref/vision_vectors.json: mlx-vlm 0.8.3's smart_resize, PIL's bicubic resize and alpha compositing)
-/// and the PNG set of ref/vision/ decoded to PIL's pixels. No GPU.
+/// Image preprocessing and mRoPE positions against the reference's own code (ref/vision_vectors.py →
+/// ref/vision_vectors.json: mlx-vlm 0.8.3's smart_resize, PIL's bicubic resize and alpha compositing, the positions of
+/// transformers' get_rope_index), and the PNG set of ref/vision/ decoded to PIL's pixels. No GPU.
 @Suite struct VisionPrepTests {
     static let ref = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("ref")
@@ -63,6 +63,31 @@ import Testing
         #expect(out == rgb)
     }
 
+    /// The positions and delta of prompts with images (one, one at the start, two with text between).
+    @Test func mropePositionsMatchReference() throws {
+        let rows = try #require(try Self.vectors()["mrope"] as? [[String: Any]])
+        for r in rows {
+            let ids = try Self.ints(r, "ids"), grids = try Self.grid(r, "grids")
+            let want = try Self.grid(r, "positions"), wantDelta = try Self.int(r, "delta")
+            var images: [PromptImage] = []
+            var i = 0, g = 0
+            while i < ids.count {
+                if ids[i] == 248_056 {
+                    let gr = grids[g]
+                    let im = PromptImage(start: i, grid: (gr[0], gr[1] / 2, gr[2] / 2), key: [])
+                    images.append(im)
+                    i += im.tokens; g += 1
+                } else {
+                    i += 1
+                }
+            }
+            let (pos, delta) = MRope.positions(count: ids.count, images: images)
+            #expect(
+                pos.map { Int($0.0) } == want[0] && pos.map { Int($0.1) } == want[1] && pos.map { Int($0.2) } == want[2])
+            #expect(delta == wantDelta)
+        }
+    }
+
     /// ImageIO decodes the PNG set to PIL's pixels (RGB, and alpha over white for transparent.png): the resized
     /// image of each against its SHA-256 in the reference prompt files would need the model; here the decode of a PNG
     /// against its own pixels re-encoded (lossless round trip) and the sizes.
@@ -79,4 +104,14 @@ import Testing
         #expect(Array(t.pixels[o..<(o + 3)]) == [220, 30, 30])
     }
 
+    /// Key words: deterministic, flagged, and different for another image.
+    @Test func imageKeyWords() {
+        let a = ImageKey.words(hash: Array(repeating: 1, count: 32), count: 100, video: false)
+        let b = ImageKey.words(hash: Array(repeating: 1, count: 32), count: 100, video: false)
+        let c = ImageKey.words(hash: [2] + Array(repeating: 1, count: 31), count: 100, video: false)
+        #expect(a == b && a != c && a[0] != c[0])
+        #expect(a.allSatisfy { ImageKey.isKey($0) && $0 & ImageKey.videoFlag == 0 })
+        #expect(ImageKey.words(hash: [], count: 3, video: true).allSatisfy { $0 & ImageKey.videoFlag != 0 })
+        #expect(Set(a).count > 95)
+    }
 }

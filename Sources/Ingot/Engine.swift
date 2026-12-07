@@ -5,12 +5,14 @@ import Metal
 public enum EngineError: Error, CustomStringConvertible {
     case contextOverflow(prompt: Int, maxCtx: Int)
     case emptyPrompt
+    case noVision
     public var description: String {
         switch self {
         case .contextOverflow(let p, let m):
             return
                 "prompt has \(p) tokens and the server's max context is \(m) (16 or more must stay free to generate)"
         case .emptyPrompt: return "empty prompt"
+        case .noVision: return "this model has no vision tower"
         }
     }
 }
@@ -112,6 +114,18 @@ public final class InferenceEngine {
     /// Drafter ring buffers no slot holds (the next bind copies the bound one out into them).
     var freeRing: [MTLBuffer]?
 
+    /// Vision tower of the model (nil: text only) and the images of the next request (`start` takes them): each one's
+    /// position in the prompt (whose image tokens are key words, ImageKey) and its preprocessed input. The tower runs
+    /// only for the images the prompt still has to read (not those already in the live state, a snapshot or an
+    /// entry).
+    public var vision: VisionTower?
+    public var pendingImages: [EngineImage] = []
+    public struct EngineImage {
+        public var prompt: PromptImage
+        public var image: PreparedImage
+        public init(prompt: PromptImage, image: PreparedImage) { self.prompt = prompt; self.image = image }
+    }
+
     public init(model: HybridModel, drafter: DFlash2Drafter?, maxSnapshots: Int = 4, prefixCacheBytes: Int? = nil) {
         self.model = model
         self.drafter = drafter
@@ -158,6 +172,8 @@ public final class InferenceEngine {
         public var prefillSeconds = 0.0
         /// ms spent updating the context-copy index before decoding.
         public var copyIndexMs = 0.0
+        /// The vision tower's time (included in `prefillSeconds`) and the images it encoded (those not in the cache).
+        public var visionSeconds = 0.0, visionImages = 0
         /// ingot serve batching: decoding stopped to go on in the joint rounds (not finished).
         var yielded = false
         /// Length of the live state that went back to the common prefix with the prompt (`cacheSource` "live").
@@ -235,7 +251,7 @@ public final class InferenceEngine {
             var ci: CopyIndex?
             if m.options.copyEnabled(moe: m.isMoE, drafter: drafter != nil) {
                 let tc = DispatchTime.now().uptimeNanoseconds
-                copyIndex.sync(to: prompt)
+                copyIndex.sync(to: m.realTokens(prompt))
                 res.copyIndexMs = Double(DispatchTime.now().uptimeNanoseconds - tc) / 1e6
                 ci = copyIndex
             }
@@ -280,6 +296,10 @@ public final class InferenceEngine {
         var res = Result(stats: .init())
         res.promptTokens = prompt.count
         let n = prompt.count
+        let images = pendingImages
+        pendingImages = []
+        if !images.isEmpty && vision == nil { throw EngineError.noVision }
+        m.setImagePositions(prompt: n, images: images.map(\.prompt))
         // Starting point (at least the last token must be left to read, except for an exact repetition from
         // snapshot (c)): the live state if it is a prefix, or the longest snapshot that is.
         // Ring KV: the live state, a snapshot or an entry restart at c only if the window of c is still in the ring
@@ -387,12 +407,24 @@ public final class InferenceEngine {
             lr.logits.withUnsafeBytes { m.logits.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
             (first, row) = (lr.argmax, 0)
         } else {
+            // The tower, for the images the prompt still has to read.
+            let c = res.cachedTokens
+            let need = images.filter { $0.prompt.start + $0.prompt.tokens > c }
+            if !need.isEmpty, let tw = vision {
+                let tv = DispatchTime.now().uptimeNanoseconds
+                var items: [(image: PromptImage, rows: [Float])] = []
+                for im in need { items.append((im.prompt, try tw.encode(im.image).rows)) }
+                m.attachImageRows(prompt: n, items)
+                res.visionSeconds = Double(DispatchTime.now().uptimeNanoseconds - tv) / 1e9
+                res.visionImages = need.count
+            }
+            defer { m.imageRows = nil }
             (first, row) = try readPrompt(prompt, res: res, gs: gs, cuts: cuts)
         }
         res.prefillSeconds = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e9
         onPromptLogits?(row)
         var rng = SplitMix64(seed: sampling.seed ?? UInt64.random(in: 0...UInt64.max))
-        m.preparePenalties(prompt: prompt, params: sampling)
+        m.preparePenalties(prompt: m.realTokens(prompt), params: sampling)
         first = try m.sampleFromLogits(argmax: first, row: row, params: sampling, rng: &rng)
         live = prompt
         liveAnswerStart = n

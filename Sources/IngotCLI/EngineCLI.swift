@@ -139,3 +139,15 @@ package func requiredModelDrafter(_ ctx: MetalContext, _ modelDir: URL, _ cfg: M
 package func rowsPolicyName(_ m: HybridModel) -> String {
     m.options.bench.specRowsFixed.map { "fixed\($0)" } ?? (m.rowsConfig != nil ? "conf" : "fixed8")
 }
+
+/// The model's vision tower (`vision_config` and its weights in the checkpoint; VisionTower.swift), or nil: a text
+/// model, or --no-vision. With `model`, its image token ids come from config.json.
+package func openVision(_ ctx: MetalContext, _ dir: URL, _ model: HybridModel?) throws -> VisionTower? {
+    guard !args.flags.contains("no-vision"),
+        let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json"))
+    else { return nil }
+    let store = try SafetensorsStore(directory: dir)
+    guard VisionTower.prefix(in: store) != nil else { return nil }
+    model?.visionTokens = (vc.imageToken, vc.videoToken)
+    return try VisionTower(ctx: ctx, store: store, config: vc)
+}

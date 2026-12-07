@@ -113,7 +113,7 @@ cd ref && uv venv -p 3.13 .venv-qwen4 && uv pip install -p .venv-qwen4/bin/pytho
 .venv-qwen4/bin/python qwen4_ref.py gen_ref.py --model <dir> --pdir prompts-qwen4 --out gen-qwen4 --prompt 512
 ```
 
-Images are checked against `ref/qwen4_vision_ref.py`, which runs in the same venv with mlx-vlm 0.8.3 added
+Images (ADR 9) are checked against `ref/qwen4_vision_ref.py`, which runs in the same venv with mlx-vlm 0.8.3 added
 (its preprocessing and tower; the language model is still mlx-lm's): `uv pip install -p .venv-qwen4/bin/python
 mlx-vlm==0.8.3`. Its `ref` mode writes, per case of `ref/cases-vision/` (messages with image parts), the prompt ids
 and images, the uint8 resized image and fp32 patches (what `ingot-dev vision` compares byte for byte), the tower's
@@ -124,6 +124,7 @@ output (fp32, on the CPU: MLX's fp32 matmuls on the GPU are not exact) and the f
 .venv-qwen4/bin/python qwen4_ref.py qwen4_vision_ref.py ref --model <dir> --vision <dir>/model-vision.safetensors \
     --case cases-vision/chart.json cases-vision/multi.json --out out/vision-qwen4 --n 64 --f32
 ../.build/release/ingot-dev vision --model <dir> --case out/vision-qwen4/chart.json       # preprocessing and tower
+../.build/release/ingot-dev vision --kl --model <dir> --cases out/vision-qwen4/chart.json,out/vision-qwen4/multi.json
 ```
 
 The scripts, in `ref/`:
@@ -187,7 +188,8 @@ Generated ids go to `ref/out/gen/<prompt>_ingot_<mode>.json`.
 | `kl` | KL against the exact path (default) or mlx-lm (`--ref mlx`, `mlx-f32`, `mlx-prefix`) |
 | `rowscal` | calibrates the confidence-based verification rows on this Mac and writes `ingot-rows.json` |
 | `fncheck`, `fnprof` | Flash-Next against its harness; per-piece kernel profile |
-| `vision` | images: preprocessing byte for byte against the reference's prompt files (`--case`) and the vision tower against its fp32 output (`--model`) |
+| `vision` | images: preprocessing byte for byte against the reference's prompt files (`--case`), the tower against its fp32 output (`--model`), a case through the engine (`--gen N`, `--messages FILE`, `--golden`), and the KL with images against the fp32 reference (`--kl --cases …`) |
+| `visioncheck` | images through `ingot serve`'s request handling: split prefill inside an image, the prefix cache with the same and another image, an agent's turn 2 with a new image, and with/without the drafter, bit by bit |
 
 ## Verification rows
 

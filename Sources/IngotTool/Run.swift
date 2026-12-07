@@ -5,6 +5,7 @@ import IngotServe
 import Metal
 
 /// ingot run --model org/repo|dir [--prompt "text" | standard input] [--system "text"] [--max-tokens 1024]
+///         [--image FILE[,FILE…]] [--image-max-pixels N]
 ///         [--temp T --top-p P --top-k K --seed S] [--no-think] [engine options]
 /// A single prompt with the model's chat template: writes the answer as it is produced (the reasoning, if any,
 /// to stderr) and the figures at the end. No prefix cache or snapshots; context = prompt + --max-tokens.
@@ -27,7 +28,15 @@ import Metal
     if let sys = args.opts["system"] {
         messages.append(.object([("role", .string("system")), ("content", .string(sys))]))
     }
-    messages.append(.object([("role", .string("user")), ("content", .string(text))]))
+    // --image a.png,b.jpg: the images first, then the text (one user message), as ingot serve's image parts.
+    let imagePaths = args.opts["image"].map { $0.split(separator: ",").map(String.init) } ?? []
+    if imagePaths.isEmpty {
+        messages.append(.object([("role", .string("user")), ("content", .string(text))]))
+    } else {
+        let parts = imagePaths.map { _ in JSONValue.object([("type", .string("image"))]) }
+            + [.object([("type", .string("text")), ("text", .string(text))])]
+        messages.append(.object([("role", .string("user")), ("content", .array(parts))]))
+    }
     let noThink = args.flags.contains("no-think")
     if noThink && !info.template.source.contains("enable_thinking") {
         // gpt-oss always reasons: its template takes reasoning_effort (low, medium, high), not enable_thinking.
@@ -35,7 +44,21 @@ import Metal
     }
     let kwargs: [(String, JSONValue)] = noThink ? [("enable_thinking", .bool(false))] : []
     let rendered = try info.prompt(messages: messages, kwargs: kwargs)
-    let ids = rendered.ids.map { UInt32($0) }
+    var ids = rendered.ids.map { UInt32($0) }
+    var prepared: [PreparedImage] = []
+    var vopts: VisionServeOptions?
+    if !imagePaths.isEmpty {
+        guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
+            throw UsageError("--image: \(model) has no vision tower")
+        }
+        let v = VisionServeOptions(directory: dir, config: vc, maxPixels: args.opts["image-max-pixels"].flatMap { Int($0) })
+        vopts = v
+        for p in imagePaths {
+            let rgb = try ImagePrep.decode(try Data(contentsOf: URL(fileURLWithPath: (p as NSString).expandingTildeInPath)))
+            prepared.append(try ImagePrep.prepare(rgb, v.prep))
+        }
+        ids = try VisionPrompt.expand(ids: ids, images: prepared, pad: v.imageToken, merge: v.merge).ids
+    }
     let maxTokens = args.int("max-tokens", 1024)
     var mem = memOptions()
     mem.maxContext = mem.maxContext ?? (ids.count + maxTokens + 64)
@@ -51,6 +74,12 @@ import Metal
     describeLossy(m)
     let dr = plan.drafter ? try openModelDrafter(ctx, dir, cfg, m) : nil
     let eng = InferenceEngine(model: m, drafter: dr, maxSnapshots: 0, prefixCacheBytes: 0)
+    if let v = vopts {
+        eng.vision = try openVision(ctx, dir, m)
+        let (_, places) = try VisionPrompt.expand(
+            ids: rendered.ids.map { UInt32($0) }, images: prepared, pad: v.imageToken, merge: v.merge)
+        eng.pendingImages = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
+    }
     eng.generationMarker = info.dialect.generationMarker.map { info.tokenizer.encode($0).map { UInt32($0) } } ?? []
     fflush(stdout)
     dup2(stdoutFD, STDOUT_FILENO)

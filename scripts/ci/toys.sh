@@ -233,6 +233,7 @@ lane_flash() {
     # Toy corpus: no reply of 32-128 tokens ends in the rewind N case, 8-31 does
     TOY_REUSE_N=8-128 toy flash toy-flashnext "--expert-cache-gb 0.3" --ple-cache-mb 1
     toy_qwen4
+    toy_vision
     toy_rows_nodrafter
     toy_lfm3
 }
@@ -249,6 +250,37 @@ lane_flash() {
 toy_qwen4() {
     TOY_REUSE_N=8-128 TOY_COVER="N without extra round,N+1" toy qwen4 toy-qwen4-moe "--expert-cache-gb 0.3" \
         --ple-cache-mb 1
+}
+# Images (ADR 9) on toy-qwen4-moe, whose toy vision tower has the real vision_config's shape with the ToyCut cuts:
+#  - preprocessing byte for byte against PIL (swift test: VisionPrepTests) and, for JPEG, ImageIO against PIL's
+#    libjpeg within a cap (mean |diff| of the resized uint8 ≤ VISION_JPEG_MAX_MEAN; measured 0.05-0.43 levels on the
+#    set, see the vision lab log), checked on the reference prompt files when ref/out/vision-qwen4 has them;
+#  - visioncheck: split prefill inside an image, the prefix cache with the same image (hit, = a fresh engine), another
+#    image of the same size (no hit), an agent's turn 2 with a new image, and with/without the drafter, bit by bit,
+#    through ingot serve's request handling;
+#  - goldens: tokens and last prompt logits of two cases (one image; three images over two turns) in
+#    ref/golden/toy-qwen4-moe.vision.json (TOY_WRITE_GOLDEN=1 rewrites them).
+VISION_JPEG_MAX_MEAN=0.5
+toy_vision() {
+    local model="$TOYDIR/toy-qwen4-moe" gw="" c
+    [ "${TOY_WRITE_GOLDEN:-0}" = 1 ] && gw="--write-golden"
+    run toy-visioncheck "$DEV" visioncheck --model "$model" --n 32 --expert-cache-gb 0.3 --ple-cache-mb 1
+    for c in chart multi; do
+        # shellcheck disable=SC2086  # $gw is a flag or empty
+        run "toy-vision-gen-$c" "$DEV" vision --model "$model" --messages "ref/cases-vision/$c.json" --gen 64 \
+            --golden ref/golden/toy-qwen4-moe.vision.json $gw --expert-cache-gb 0.3 --ple-cache-mb 1
+    done
+    for c in chart screenshot scene; do
+        [ -f "ref/out/vision-qwen4/jpeg-$c.json" ] || continue
+        step "vision-jpeg-$c (ImageIO against PIL's libjpeg)"
+        local mean
+        mean=$("$DEV" vision --case "ref/out/vision-qwen4/jpeg-$c.json" 2>&1 \
+            | sed -n 's/.*mean |diff| \([0-9.]*\),.*/\1/p' | head -n 1)
+        [ -n "$mean" ] || mean=0
+        awk -v m="$mean" -v l="$VISION_JPEG_MAX_MEAN" 'BEGIN { exit !(m <= l) }' \
+            || fail "JPEG $c: mean |diff| $mean against PIL (cap $VISION_JPEG_MAX_MEAN)"
+        echo "JPEG $c: mean |diff| $mean against PIL (cap $VISION_JPEG_MAX_MEAN)"
+    done
 }
 # toy-lfm3: lfm3 from LFM3-1.7B's config with only the cuts: the real layers 1-4 (conv, full, conv, sliding), the 7-tap
 # short convolution (LAB_SC_L 7: the generic conv kernels; toy-lfm2 keeps the 3-tap ones, which stay apart under #if

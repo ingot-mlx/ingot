@@ -161,6 +161,12 @@ public enum MemoryPlanner {
                     ("KV of the \(f.windowLayers) sliding-window layers (ring)", f.kvFixedBytes(chunkRows: c.chunk)))
             }
         }
+        if f.visionWeightBytes > 0 {
+            r.append(("vision tower (bf16 weights)", f.visionWeightBytes))
+            r.append(
+                ("vision tower work (images up to \(String(format: "%.1f", Double(f.visionMaxPixels) / 1e6)) MP)",
+                 f.visionScratchBytes))
+        }
         if let st = f.streamed {
             let g = st.groupBytes(chunkRows: c.chunk, drafter: c.drafter)
             if g > 0 { r.append(("extra chunks of the prefill group (\(st.prefillGroup) per group)", g)) }
@@ -340,6 +346,14 @@ public enum MemoryPlanner {
         if let st = f.streamed, c.pool {
             let cache = min(st.totalBytes, st.minCacheBytes + max(0, B - t))
             expertCache = cache
+            if f.visionWeightBytes > 0 {
+                let v = f.visionWeightBytes + f.visionScratchBytes
+                let without = min(st.totalBytes, st.minCacheBytes + max(0, B - t + v))
+                explanation.append(
+                    String(
+                        format: "the vision tower takes %.2f GB: expert cache %.2f GB instead of %.2f GB", Double(v) / 1e9,
+                        Double(cache) / 1e9, Double(without) / 1e9))
+            }
             t += cache - st.minCacheBytes
             let kvFull = f.kvBytesPerToken * c.context, kvA = f.kvBytesPerToken * min(c.context, poolAllowance)
             parts[parts.count - 1] = (
@@ -355,6 +369,14 @@ public enum MemoryPlanner {
                     c.context, Double(kvFull - kvA) / 1e9))
         } else if let st = f.streamed {
             let cache = st.fixedCacheBytes ?? min(st.totalBytes, st.minCacheBytes + max(0, B - t))
+            if f.visionWeightBytes > 0 {
+                let v = f.visionWeightBytes + f.visionScratchBytes
+                let without = st.fixedCacheBytes ?? min(st.totalBytes, st.minCacheBytes + max(0, B - t + v))
+                explanation.append(
+                    String(
+                        format: "the vision tower takes %.2f GB: expert cache %.2f GB instead of %.2f GB", Double(v) / 1e9,
+                        Double(cache) / 1e9, Double(without) / 1e9))
+            }
             expertCache = cache
             t += cache - (st.fixedCacheBytes ?? st.minCacheBytes)
             parts[parts.count - 1] = (

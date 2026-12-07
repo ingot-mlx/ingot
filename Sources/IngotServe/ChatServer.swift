@@ -25,6 +25,8 @@ public final class ChatServer: @unchecked Sendable {
     /// with `"stop"` and a short notice in `content`. They never change tokens. Off by default (a neutral server); on
     /// (`ingot serve --agent-guards on`) for agent sessions.
     public var agentGuards = false
+    /// Images (ImageInput.swift): nil for a model without a vision tower (image parts are a 400).
+    public var vision: VisionServeOptions?
 
     public init(engine: InferenceEngine, info: ChatModelInfo, modelId: String) {
         self.engine = engine
@@ -93,6 +95,8 @@ public final class ChatServer: @unchecked Sendable {
         var repeatedCall: AgentGuard.Call?
         /// `--dump-requests`: the file prefix of this request (`NNNN`), for its `NNNN-output.json`.
         var dumpName: String?
+        /// Images of the prompt (its image tokens are key words, ImageKey).
+        var images: [InferenceEngine.EngineImage] = []
     }
 
     /// Runs `f` on the engine queue (behind the request in progress).
@@ -100,6 +104,12 @@ public final class ChatServer: @unchecked Sendable {
 
     /// Prompt ids that a request would generate (tests: ingot-dev prefixcache).
     public func promptIds(body: Data) throws -> [UInt32] { try prepare(body).prompt }
+
+    /// The prompt ids and images of a request, as `run` hands them to the engine (tests: ingot-dev visioncheck).
+    public func prepared(body: Data) throws -> (ids: [UInt32], images: [InferenceEngine.EngineImage], text: String) {
+        let j = try prepare(body)
+        return (j.prompt, j.images, j.promptText)
+    }
 
     func prepare(_ body: Data) throws -> Job {
         let b: JSONValue
@@ -109,8 +119,18 @@ public final class ChatServer: @unchecked Sendable {
             throw APIError(400, "messages must be a non-empty list")
         }
         try Self.rejectUnsupported(b)
-        let (text, promptIds, msgs, tools) = try Self.prompt(body: b, info: info)
-        let ids = promptIds.map { UInt32($0) }
+        var parts: [ImagePart]? = vision == nil ? nil : []
+        let (text, promptIds, msgs, tools) = try Self.prompt(body: b, info: info, images: &parts)
+        var ids = promptIds.map { UInt32($0) }
+        var images: [InferenceEngine.EngineImage] = []
+        if let parts, !parts.isEmpty, let v = vision {
+            var notes: [String] = []
+            let prepared = try Self.loadImages(parts, v) { notes.append($0) }
+            let (keyIds, places) = try VisionPrompt.expand(ids: ids, images: prepared, pad: v.imageToken, merge: v.merge)
+            ids = keyIds
+            images = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
+            for n in notes { log(n) }
+        }
         // Debugging (ingot serve --dump-requests DIR): the body and prompt of each request (and its output when it ends).
         var dumpName: String?
         if let dir = dumpDirectory {
@@ -164,7 +184,8 @@ public final class ChatServer: @unchecked Sendable {
                 presencePenalty: pres, frequencyPenalty: freq), stops: stops,
             stream: b["stream"]?.bool ?? false, includeUsage: b["stream_options"]?["include_usage"]?.bool ?? false,
             returnTokens: b["ingot_return_tokens"]?.bool ?? false, messages: msgs.count,
-            repeatedCall: agentGuards && tools != nil ? AgentGuard.suspect(messages: msgs) : nil, dumpName: dumpName)
+            repeatedCall: agentGuards && tools != nil ? AgentGuard.suspect(messages: msgs) : nil, dumpName: dumpName,
+            images: images)
     }
 
     /// `--dump-requests`: what a request generated (`NNNN-output.json`), to compare the ids the model wrote with those
@@ -202,7 +223,16 @@ public final class ChatServer: @unchecked Sendable {
     static func prompt(body b: JSONValue, info: ChatModelInfo) throws -> (
         text: String, ids: [Int], messages: [JSONValue], tools: [JSONValue]?
     ) {
-        let msgs = try normalize(b["messages"]?.array ?? [], dialect: info.dialect)
+        var none: [ImagePart]?
+        return try prompt(body: b, info: info, images: &none)
+    }
+
+    /// `prompt`, with the image parts (in order) into `images` when it is not nil (a model with a vision tower): the
+    /// template writes one image pad for each.
+    static func prompt(body b: JSONValue, info: ChatModelInfo, images: inout [ImagePart]?) throws -> (
+        text: String, ids: [Int], messages: [JSONValue], tools: [JSONValue]?
+    ) {
+        let msgs = try normalize(b["messages"]?.array ?? [], dialect: info.dialect, images: &images)
         var tools = b["tools"]?.array
         if let tc = b["tool_choice"]?.string, tc == "none" { tools = nil }
         if tools?.isEmpty == true { tools = nil }
@@ -231,8 +261,40 @@ public final class ChatServer: @unchecked Sendable {
     /// next to `content` in a turn with tool calls: there the reasoning is kept (the template would write that
     /// `content` as the analysis anyway).
     static func normalize(_ raw: [JSONValue], dialect: ChatDialect) throws -> [JSONValue] {
+        var none: [ImagePart]?
+        return try normalize(raw, dialect: dialect, images: &none)
+    }
+
+    /// `normalize`; with `images` (a model with a vision tower), image parts of user and tool messages stay as
+    /// `{"type": "image"}` parts for the template and their URLs go to `images`, in order.
+    static func normalize(_ raw: [JSONValue], dialect: ChatDialect, images: inout [ImagePart]?) throws -> [JSONValue] {
         let harmony = dialect.toolFormat == .harmony
         var out: [JSONValue] = []
+        /// Content of a user or tool message: a string, or parts when it has images.
+        func content(_ c: JSONValue?) throws -> JSONValue {
+            guard images != nil, let parts = c?.array,
+                parts.contains(where: { ["image_url", "input_image", "image"].contains($0["type"]?.string ?? "") })
+            else { return try text(c) }
+            var out: [JSONValue] = []
+            for p in parts {
+                if let t = p.string { out.append(.object([("type", .string("text")), ("text", .string(t))])); continue }
+                switch p["type"]?.string ?? "text" {
+                case "text", "input_text":
+                    guard let t = p["text"]?.string else { throw APIError(400, "text part without text") }
+                    out.append(.object([("type", .string("text")), ("text", .string(t))]))
+                case "image_url", "input_image", "image":
+                    let iu = p["image_url"] ?? p["image"]
+                    guard let url = iu?.string ?? iu?["url"]?.string else {
+                        throw APIError(400, "image part without image_url.url")
+                    }
+                    images!.append(ImagePart(url: url, detail: iu?["detail"]?.string ?? p["detail"]?.string))
+                    out.append(.object([("type", .string("image"))]))
+                case let type:
+                    throw APIError(400, "this server supports text and image parts (part of type \(type))")
+                }
+            }
+            return .array(out)
+        }
         func text(_ c: JSONValue?) throws -> JSONValue {
             guard let c else { return .string("") }
             if c.isNull { return .string("") }
@@ -266,7 +328,7 @@ public final class ChatServer: @unchecked Sendable {
                     out.append(.object([("role", .string("user")), ("content", .string(t))]))
                 }
             case "user", "tool":
-                var o: [(String, JSONValue)] = [("role", .string(role)), ("content", try text(m["content"]))]
+                var o: [(String, JSONValue)] = [("role", .string(role)), ("content", try content(m["content"]))]
                 if role == "tool", let id = m["tool_call_id"] { o.append(("tool_call_id", id)) }
                 out.append(.object(o))
             case "assistant":
@@ -421,21 +483,22 @@ public final class ChatServer: @unchecked Sendable {
         final class Box: @unchecked Sendable { var session: Session? }
         let box = Box()
         let eos = Set(info.eosIds.map { UInt32($0) })
-        requests.push(
-            EngineRequest(
-                prompt: job.prompt, maxTokens: job.maxTokens, sampling: job.sampling, stopTokens: eos,
-                onStart: { [self] in
-                    lock.lock(); waiting -= 1; lock.unlock()
-                    box.session = Session(self, job, conn, keepAlive: keepAlive)
-                    return box.session != nil
-                },
-                onTokens: { box.session?.onTokens($0) ?? false },
-                onDone: { r in
-                    switch r {
-                    case .success(let res): box.session?.finish(res)
-                    case .failure(let e): box.session?.fail(e)
-                    }
-                }))
+        let req = EngineRequest(
+            prompt: job.prompt, maxTokens: job.maxTokens, sampling: job.sampling, stopTokens: eos,
+            onStart: { [self] in
+                lock.lock(); waiting -= 1; lock.unlock()
+                box.session = Session(self, job, conn, keepAlive: keepAlive)
+                return box.session != nil
+            },
+            onTokens: { box.session?.onTokens($0) ?? false },
+            onDone: { r in
+                switch r {
+                case .success(let res): box.session?.finish(res)
+                case .failure(let e): box.session?.fail(e)
+                }
+            })
+        req.images = job.images
+        requests.push(req)
         // One loop at a time on the engine queue; it ends when no request is left (checked under the lock, so a
         // request pushed meanwhile either is seen by it or starts a new one).
         lock.lock()
@@ -460,6 +523,7 @@ public final class ChatServer: @unchecked Sendable {
     func run(_ job: Job, _ conn: HTTPConnection, keepAlive: StreamKeepAlive? = nil) {
         guard let session = Session(self, job, conn, keepAlive: keepAlive) else { return }
         do {
+            engine.pendingImages = job.images
             let r = try engine.generate(
                 prompt: job.prompt, maxTokens: job.maxTokens, sampling: job.sampling, stopTokens: session.eos,
                 onTokens: session.onTokens)

@@ -75,6 +75,8 @@ public final class FlashPLE {
 }
 
 public final class FlashParts {
+    /// RoPE positions of the prompt (the model's; RopePositions.swift), read by the QSA indexer.
+    public var ropePos: RopePositions?
     public struct LayerParts {
         public let hcA: FlashHyperConn, hcF: FlashHyperConn
         /// 8-bit router with the shared expert gate in row E (padded to 576 rows); shared gate|up and down.

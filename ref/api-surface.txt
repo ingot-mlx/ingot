@@ -10,9 +10,11 @@
 
 ## ingot: own options
   --agent-guards  [value]
+  --allow-image-urls  [flag]
   --dump-requests  [value]
   --expert-preload  [value]
   --host  [value]
+  --image  [value]
   --layer  [value]
   --max-tokens  [value]
   --model  [required, value]
@@ -47,11 +49,13 @@
   splitcheck
   toymodels
   vision
+  visioncheck
 
 ## ingot-dev: own options
   --arch  [value]
   --body  [value]
   --case  [required]
+  --cases  [required]
   --cfgs  [value]
   --check  [flag]
   --cost-prompts  [value]
@@ -67,16 +71,20 @@
   --golden-logits  [flag]
   --golden-strict  [flag]
   --ids  [value]
+  --image  [value]
   --jsonl  [value]
+  --kl  [flag]
   --label  [value]
   --layers  [value]
   --logits-store  [value]
+  --messages  [required, value]
   --mincore  [flag]
   --mode  [value]
   --model  [required, value]
   --models  [value]
   --n  [value]
   --no-cold  [flag]
+  --no-drafter  [flag]
   --nostop  [flag]
   --out  [value]
   --pdir  [value]
@@ -110,10 +118,12 @@
   --expert-prefetch  [value]
   --expert-skip-rank  [value]
   --expert-wide  [value]
+  --image-max-pixels  [value]
   --int8  [value]
   --kv-pool  [value]
   --max-ctx  [value]
   --mem-limit-gb  [value]
+  --no-vision  [flag]
   --pipelines  [value]
   --ple-cache-mb  [value]
   --prefix-cache-gb  [value]

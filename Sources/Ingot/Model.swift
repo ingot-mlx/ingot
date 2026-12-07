@@ -108,6 +108,12 @@ public final class HybridModel {
     public let fn: FlashParts?
     /// Gemma 4 E2B/E4B per-layer inputs (GemmaPLE.swift); nil in the other models.
     public let ple: GemmaPLE?
+    /// RoPE positions of the prompt (mRoPE with images; RopePositions.swift), read by every rotating kernel.
+    public let ropePos: RopePositions
+    /// Image rows of the prompt being read (ImageRows.swift; nil: text only).
+    public internal(set) var imageRows: ImageRows?
+    /// Pad tokens of images and videos (config.json; Qwen3.5/3.6/4's by default).
+    public var visionTokens = (image: 248_056, video: 248_057)
     /// Maximum rows of a verification round.
     public static let decodeRows = 16
     /// End tokens (generation_config.json; by default those of Qwen3.5/3.6).
@@ -259,6 +265,9 @@ public final class HybridModel {
             progress?(i)
         }
         layers = ls
+        ropePos = RopePositions(ctx: ctx)
+        for l in ls { if case .attn(let a) = l.mixer { a.ropePos = ropePos } }
+        fn?.ropePos = ropePos
         let root = String(try store.layerPrefix(0).dropLast("layers.0.".count))  // "language_model.model."
         finalNorm = flash ? dummy : try Self.normWeight(ctx, store, root + sp.names.finalNorm, sp.block.finalNorm)
         embedNormW = try sp.block.embedNorm.map { n in

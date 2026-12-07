@@ -3,6 +3,7 @@ import Foundation
 import Ingot
 import IngotBench
 import IngotCLI
+import IngotServe
 
 /// ingot-dev vision --case ref/out/vision-qwen4/<case>.json [--root ref] [--model DIR [--dump]]
 /// Compares ingot's image preprocessing with the reference's (ref/qwen4_vision_ref.py prompt): the resized uint8
@@ -86,4 +87,218 @@ import IngotCLI
     }
     if bad > 0 { throw UsageError("vision: \(bad) image(s) differ from the reference") }
     print("vision: \(images.count) image(s) identical to the reference")
+    if args.opts["gen"] != nil { try visionGen(casePath: casePath, root: root, cfg: cfg) }
+}
+
+/// ingot-dev vision --messages ref/cases-vision/<case>.json --model DIR --gen N [--golden FILE [--write-golden]]: a
+/// case in messages form through the engine (no reference files needed).
+@MainActor func cmdVisionMessages() throws {
+    let path = try args.required("messages", "--messages ref/cases-vision/<case>.json")
+    try visionGen(casePath: path, root: URL(fileURLWithPath: args.str("root", "ref")), cfg: VisionPrepConfig())
+}
+
+/// ingot-dev vision --case … --model DIR --gen N [--no-drafter] [--golden FILE [--write-golden]]: the case's prompt
+/// through InferenceEngine (images as
+/// ingot serve sends them) and its greedy tokens, against the reference's (`<case>_gen_f32.json`).
+@MainActor func visionGen(casePath: String, root: URL, cfg prep: VisionPrepConfig) throws {
+    let model = try args.required("model", modelHelp)
+    let nGen = args.int("gen", 64)
+    let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: casePath))) as! [String: Any]
+    let (dir, cfg, ctx) = try loadModelFiles(model)
+    guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
+        throw UsageError("\(model): no vision_config")
+    }
+    let store = try SafetensorsStore(directory: dir)
+    var prep = prep
+    if let v = obj["min_pixels"] as? Int { prep.minPixels = v }
+    if let v = obj["max_pixels"] as? Int { prep.maxPixels = v }
+    // The prompt: a reference prompt file (ids with each image's pads, qwen4_vision_ref.py prompt) or a case in
+    // messages form (ref/cases-vision/*.json: image parts {"type": "image", "image": path}), rendered with the model's
+    // template here. Either way each image becomes one pad, expanded as the server does.
+    var single: [UInt32] = []
+    var prepared: [PreparedImage] = []
+    var ref: [UInt32]?
+    func load(_ path: String) throws -> PreparedImage {
+        let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+        return try ImagePrep.prepare(try ImagePrep.decode(try Data(contentsOf: url)), prep)
+    }
+    if let msgs = obj["messages"] as? [[String: Any]] {
+        let info = try ChatModelInfo(directory: dir)
+        var out: [JSONValue] = []
+        for m in msgs {
+            var o: [(String, JSONValue)] = [("role", .string(m["role"] as! String))]
+            if let parts = m["content"] as? [[String: Any]] {
+                var ps: [JSONValue] = []
+                for p in parts {
+                    if let path = p["image"] as? String {
+                        prepared.append(try load(path))
+                        ps.append(.object([("type", .string("image"))]))
+                    } else {
+                        ps.append(.object([("type", .string("text")), ("text", .string(p["text"] as? String ?? ""))]))
+                    }
+                }
+                o.append(("content", .array(ps)))
+            } else {
+                o.append(("content", .string(m["content"] as? String ?? "")))
+            }
+            out.append(.object(o))
+        }
+        let kw = (obj["kwargs"] as? [String: Any] ?? [:]).map { (k, v) -> (String, JSONValue) in
+            (k, (v as? Bool).map { .bool($0) } ?? .string("\(v)"))
+        }
+        single = try info.prompt(messages: out, kwargs: kw).ids.map { UInt32($0) }
+    } else {
+        let r = (obj["ids"] as! [Int]).map { UInt32($0) }
+        ref = r
+        var i = 0
+        for im in obj["images"] as! [[String: Any]] {
+            let start = im["start"] as! Int, n = im["tokens"] as! Int
+            single += r[i..<start]
+            single.append(UInt32(vc.imageToken))
+            i = start + n
+            prepared.append(try load(im["path"] as! String))
+        }
+        single += r[i...]
+    }
+    let (ids, places) = try VisionPrompt.expand(
+        ids: single, images: prepared, pad: UInt32(vc.imageToken), merge: vc.merge)
+    if let ref { precondition(ids.count == ref.count && zip(ids, ref).allSatisfy { ImageKey.isKey($0) || $0 == $1 }) }
+    let maxCtx = ids.count + nGen + 64
+    let plan = try memoryPlan(
+        dir: dir, cfg: cfg, device: ctx.device,
+        options: genMemOptions(maxCtx: maxCtx, drafter: !args.flags.contains("no-drafter")))
+    let m = try HybridModel(
+        ctx: ctx, store: store, config: cfg, maxCtx: maxCtx, chunkRows: plan.chunkRows,
+        options: try { var o = try engineOptions(cfg); applyPlan(&o, plan); return o }())
+    let dr = args.flags.contains("no-drafter") ? nil : try openModelDrafter(ctx, dir, cfg, m)
+    let eng = InferenceEngine(model: m, drafter: dr, maxSnapshots: 0, prefixCacheBytes: 0)
+    eng.vision = try VisionTower(ctx: ctx, store: store, config: vc)
+    eng.pendingImages = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
+    var fp = ""
+    eng.onPromptLogits = { row in fp = rowFingerprint(m, row: row) }
+    let r = try eng.generate(
+        prompt: ids, maxTokens: nGen, sampling: SamplingParams(temperature: 0), stopTokens: m.eosSet)
+    let toks = r.stats.tokens
+    print(String(format: "gen: prompt %d tokens (%d images, tower %.0f ms), prefill %.2f s, %d tokens, decode %.1f tok/s",
+                 ids.count, r.visionImages, r.visionSeconds * 1000, r.prefillSeconds, toks.count,
+                 r.stats.decodeSeconds > 0 ? Double(toks.count - 1) / r.stats.decodeSeconds : 0))
+    print("ids: \(toks.map(String.init).joined(separator: ","))")
+    let stem = URL(fileURLWithPath: casePath).deletingPathExtension().path
+    if let d = try? Data(contentsOf: URL(fileURLWithPath: stem + "_gen_f32.json")),
+        let g = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let want = g["ids"] as? [Int]
+    {
+        let k = zip(toks, want).prefix { Int($0) == $1 }.count
+        print("reference (fp32 greedy): \(k) of \(min(toks.count, want.count)) tokens equal")
+    }
+    // --golden FILE: this case's tokens and last prompt logits (FNV of the row), bit for bit; --write-golden
+    // (re)writes its entry.
+    if let gpath = args.opts["golden"] {
+        let name = URL(fileURLWithPath: stem).lastPathComponent
+        let gurl = URL(fileURLWithPath: gpath)
+        var all = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: gurl))) as? [String: Any]) ?? [:]
+        let mine: [String: Any] = ["tokens": toks.map { Int($0) }, "prompt_logits": fp, "n": nGen]
+        if args.flags.contains("write-golden") {
+            all[name] = mine
+            try JSONSerialization.data(withJSONObject: all, options: [.sortedKeys, .prettyPrinted]).write(to: gurl)
+            print("golden: \(name) written")
+        } else {
+            guard let g = all[name] as? [String: Any] else { throw UsageError("golden: no entry \(name) in \(gpath)") }
+            let okT = (g["tokens"] as? [Int]) == toks.map { Int($0) }, okL = (g["prompt_logits"] as? String) == fp
+            print("golden: \(name) tokens \(okT ? "equal" : "DIFFER"), prompt logits \(okL ? "equal" : "DIFFER")")
+            if !(okT && okL) { throw UsageError("vision: \(name) differs from its golden") }
+        }
+    }
+}
+
+/// ingot-dev vision --kl --model DIR --cases a.json,b.json[,…] [--n 64]: KL(reference ‖ ingot) of the next token with
+/// images, as `kl --ref mlx-f32` does for text: the prompt read by the prefill with the tower's rows, then the
+/// reference's greedy tokens forced one by one. Reference: qwen4_vision_ref.py logits --f32 (tower fp32 on the CPU,
+/// language model fp32) over its own greedy (`<case>_gen_f32.json`) into `<case>_logits_f32.npy`. Prints each case
+/// and the whole set: mean, p99, max, top-1 agreement, and every position over 0.1 with the reference's top-1 − top-2
+/// margin there (a small margin is a tie, not an error).
+@MainActor func cmdVisionKL() throws {
+    let model = try args.required("model", modelHelp)
+    let cases = try args.required("cases", "--cases ref/out/vision-<x>/<case>.json,…").split(separator: ",").map(String.init)
+    let n = args.int("n", 64)
+    let root = URL(fileURLWithPath: args.str("root", "ref"))
+    let (dir, cfg, ctx) = try loadModelFiles(model)
+    guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
+        throw UsageError("\(model): no vision_config")
+    }
+    let store = try SafetensorsStore(directory: dir)
+    var lens: [Int] = []
+    for c in cases {
+        let o = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: c))) as! [String: Any]
+        lens.append((o["ids"] as! [Int]).count)
+    }
+    let m = try HybridModel(
+        ctx: ctx, store: store, config: cfg, maxCtx: (lens.max() ?? 0) + n + 64, options: try engineOptions(cfg))
+    let tower = try VisionTower(ctx: ctx, store: store, config: vc)
+    let V = m.vocab
+    func logp(_ p: UnsafePointer<Float>) -> [Double] {
+        var mx = -Double.infinity
+        for i in 0..<V { mx = max(mx, Double(p[i])) }
+        var s = 0.0
+        for i in 0..<V { s += exp(Double(p[i]) - mx) }
+        let l = log(s) + mx
+        return (0..<V).map { Double(p[$0]) - l }
+    }
+    var all: [Double] = [], agreeAll = 0, big: [String] = []
+    for c in cases {
+        let o = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: c))) as! [String: Any]
+        let ids = (o["ids"] as! [Int]).map { UInt32($0) }
+        let stem = URL(fileURLWithPath: c).deletingPathExtension().path
+        let name = URL(fileURLWithPath: stem).lastPathComponent
+        var prep = VisionPrepConfig()
+        if let v = o["min_pixels"] as? Int { prep.minPixels = v }
+        if let v = o["max_pixels"] as? Int { prep.maxPixels = v }
+        var places: [PromptImage] = [], items: [(image: PromptImage, rows: [Float])] = []
+        for im in o["images"] as! [[String: Any]] {
+            let path = im["path"] as! String
+            let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+            let p = try ImagePrep.prepare(try ImagePrep.decode(try Data(contentsOf: url)), prep)
+            let pi = PromptImage(
+                start: im["start"] as! Int, grid: (p.grid.t, p.grid.h / vc.merge, p.grid.w / vc.merge), key: [])
+            precondition(pi.tokens == im["tokens"] as! Int)
+            places.append(pi)
+            items.append((pi, try tower.encode(p).rows))
+        }
+        let ref = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy"))
+        let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
+        let steps = min(n, force.count, ref.shape[0] - 1)
+        m.reset()
+        m.setImagePositions(prompt: ids.count, images: places)
+        m.attachImageRows(prompt: ids.count, items)
+        _ = try m.prefill(ids, drafter: nil)
+        m.attachImageRows(prompt: ids.count, [])
+        var lab = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
+        for i in 0..<steps {
+            _ = try m.stepLogits(force[i])
+            lab.append(logp(m.logits.contents().bindMemory(to: Float.self, capacity: V)))
+        }
+        var kls: [Double] = [], agree = 0
+        ref.data.withUnsafeBytes { raw in
+            let rp = raw.bindMemory(to: Float.self)
+            for (j, b) in lab.enumerated() {
+                let a = logp(rp.baseAddress! + j * V)
+                var kl = 0.0
+                for i in 0..<V where a[i] > -30 { kl += exp(a[i]) * (a[i] - b[i]) }
+                kls.append(kl)
+                let ta = argmaxIndex(a)
+                if ta == argmaxIndex(b) { agree += 1 }
+                if kl > 0.1 {
+                    let second = a.indices.filter { $0 != ta }.map { a[$0] }.max() ?? a[ta]
+                    big.append(String(format: "%@:%d KL %.3f margin %.3f", name, j, kl, a[ta] - second))
+                }
+            }
+        }
+        all += kls; agreeAll += agree
+        print(String(format: "%@ (%d tok, %d images): KL mean %.5f, max %.4f, top-1 %d/%d", name, ids.count,
+                     places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
+    }
+    let s = all.sorted()
+    print(String(format: "all: %d positions, KL mean %.5f, median %.5f, p99 %.4f, max %.4f, top-1 %.1f %%", all.count,
+                 all.reduce(0, +) / Double(all.count), s[s.count / 2], s[min(s.count - 1, s.count * 99 / 100)],
+                 s.last!, 100 * Double(agreeAll) / Double(all.count)))
+    if !big.isEmpty { print("KL > 0.1 (reference top1 − top2 margin): " + big.joined(separator: ", ")) }
 }
