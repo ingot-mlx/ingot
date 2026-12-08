@@ -41,12 +41,6 @@ extension ExpertStream {
                 pf.waitPending(atMost: 0)
                 continue
             }
-            if case .custom(let work, true) = job.kind {
-                pf.register(job.pf)
-                work()
-                pf.complete(job.pf)
-                continue
-            }
             // Everything else (decode, prefill without read-ahead) runs with the prefill reads already finished.
             pf.waitPending(atMost: 0)
             // The wait for this answer starts at the GPU's signal: the spin's end when the thread got here first,
@@ -116,7 +110,7 @@ extension ExpertStream {
             next = nx
         case .prefillInds(let inds, let rows):
             needed = uniqueExperts(inds, count: rows * topk)
-        case .custom(let work, _):
+        case .custom(let work):
             work()
             return
         case .bulk, .preload, .sync:

@@ -189,7 +189,7 @@ import Testing
     static func answer(_ s: ExpertStream, work: @escaping () -> Void) {
         s.nextValue += 2
         let v = s.nextValue - 1
-        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: work, ahead: false)))
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: work)))
         s.event.signaledValue = v
         while s.event.signaledValue < v + 1 { usleep(100) }
     }
@@ -213,7 +213,7 @@ import Testing
         let s = f.stream
         s.nextValue += 2
         let v = s.nextValue - 1
-        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: { usleep(3000) }, ahead: false)))
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: { usleep(3000) })))
         usleep(50000)
         s.event.signaledValue = v
         while s.event.signaledValue < v + 1 { usleep(100) }

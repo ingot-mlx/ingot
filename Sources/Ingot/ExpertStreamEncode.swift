@@ -54,22 +54,6 @@ extension ExpertStream {
         return cb.makeComputeCommandEncoder()!
     }
 
-    /// CPU work ahead of the GPU (the PLE rows of a prefill group): queued now and the GPU waits for its value with
-    /// `waitReady` where it needs it.
-    public func enqueueAhead(_ work: @escaping () -> Void) -> UInt64 {
-        pfSeq += 1
-        enqueue(Job(value: pfSeq, layer: 0, kind: .custom(work: work, ahead: true), pf: pfSeq))
-        return pfSeq
-    }
-
-    public func waitReady(_ cb: MTLCommandBuffer, _ e: MTLComputeCommandEncoder, value v: UInt64)
-        -> MTLComputeCommandEncoder
-    {
-        e.endEncoding()
-        cb.encodeWaitForEvent(readyEvent, value: v)
-        return cb.makeComputeCommandEncoder()!
-    }
-
     /// Prefill, after the MoE of the layer in the last chunk of the group: its ring slots become free.
     public func prefillEnd(_ cb: MTLCommandBuffer, _ e: MTLComputeCommandEncoder) -> MTLComputeCommandEncoder {
         e.endEncoding()

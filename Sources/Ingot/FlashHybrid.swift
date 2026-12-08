@@ -38,7 +38,7 @@ extension HybridModel {
                             pidx.contents().bindMemory(to: UInt32.self, capacity: B * fn.pleH), count: B * fn.pleH,
                             into: prow.contents())
                     } catch { preconditionFailure("Flash-Next: \(error)") }
-                }, ahead: false))
+                }))
         return e
     }
 
@@ -137,7 +137,6 @@ extension HybridModel {
         precondition(capRows.isEmpty || convCaps.count == capRows.count)
         fn.S = fn.sPool[c]
         if i == fn.fmt.pleLayer {
-            if c == 0 { e = es.waitReady(cb, e, value: g.vPle) }
             try fn.encodePLE(e, prow: g.prows[c], rows: r, padded: M, prefill: true, nacc: 0, state: nil)
             if let k = lc.endSlot {
                 try copyBytes(e, fn.ple.hist[fn.ple.cur], captureConvTargets![k][0])
@@ -195,6 +194,7 @@ extension HybridModel {
         } else {
             e = es.prefillBeginInds(cb, e, layer: i, inds: fn.inds, rows: r)
         }
+        if i == fn.fmt.pleLayer && c == 0 { fn.plePfDone = es.pfSeq }
         try fn.encodeExperts(
             e, arena: arena, smap: es.smap, smapOff: smapOff, tiles: fn.tiles, args: fn.args, rows: r,
             nax: fn.naxBM(rows: r), i8: i8 != nil && int8Experts)

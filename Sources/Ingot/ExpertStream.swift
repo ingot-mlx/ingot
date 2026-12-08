@@ -102,9 +102,9 @@ public final class ExpertStream: @unchecked Sendable {
         case verifyInds(inds: MTLBuffer, wts: MTLBuffer?, rowState: MTLBuffer?, rows: Int, next: Int?)
         /// Flash-Next, prefill without fetching ahead: the top-k of the first `rows` rows of `inds`.
         case prefillInds(inds: MTLBuffer, rows: Int)
-        /// Someone else's work (Flash-Next's PLE table) on the same thread, with the GPU stopped at the barrier (or, with
-        /// `ahead`, ahead of the GPU: answered with `readyEvent` like `.bulk`).
-        case custom(work: () -> Void, ahead: Bool)
+        /// Someone else's work (Flash-Next's PLE table in the rounds) on the same thread, with the GPU stopped at the
+        /// barrier.
+        case custom(work: () -> Void)
         /// Preload these keys into the free slots when there is no other work (ExpertPreload.swift).
         case preload(keys: [Int])
         /// CPU-thread work outside the passes (without touching the GPU events).
@@ -215,7 +215,7 @@ public final class ExpertStream: @unchecked Sendable {
     let fullLayers: UnsafeMutablePointer<UInt8>
 
     let bulkQueue = DispatchQueue(label: "expert.bulk", qos: .userInteractive, attributes: .concurrent)
-    /// Jobs ahead (`bulk` and `custom` with `ahead`) in flight; signals `readyEvent` in order.
+    /// Jobs ahead (`bulk`) in flight; signals `readyEvent` in order.
     lazy var pf = PfTracker(event: readyEvent)
 
     /// Cache slots lent to the prefill ring (returned at the first decode job) and the maximum.
