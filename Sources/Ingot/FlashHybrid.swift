@@ -104,6 +104,10 @@ extension HybridModel {
         try fn.hcMix(e, lp.hcF, rows: B, injectFirst: true)
         e = tcut(cb, e, "router", i)
         try fn.encodeMoEFront(e, lp, rows: B, padded: B, prefill: false, rowState: rs)
+        if let rc = fn.routerCapture {
+            try copyBytes(e, fn.logitsR, rc.logits[i])
+            try copyBytes(e, fn.inds, rc.experts[i])
+        }
         var nx: Int?
         if es.prefetchK > 0, i + 1 < layers.count, !es.skipsPrediction(i + 1), let pb = es.pred[i + 1] {
             e = tcut(cb, e, "pred", i)

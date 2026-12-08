@@ -79,10 +79,12 @@ import Metal
 /// ref/logits_ref.py in ref/out/<--gen>/<prompt>_logits.npy, default the model's genRefSet; mlx-lm's bf16 output),
 /// plus the top-1 agreement. It serves models without a drafter, where `--check` cannot compare two exact ingot paths.
 /// `--ref mlx-f32`: against mlx-lm with fp32 activations (logits_ref.py --f32), the precision reference.
+/// `--router-at P,…`: the router report at those decode positions (`routerReport`).
 @MainActor func cmdKLMLX() throws {
     let model = try args.required("model", modelHelp)
     let names = args.str("prompts", "chat,512").split(separator: ",").map(String.init)
     let n = args.int("n", 64)
+    let routerAt = try routerPositions()
     let (dir, cfg, ctx) = try openModel(model)
     let gen = args.str("gen", genRefSet)
     let prompts = try names.map { ($0, try promptIds($0)) }
@@ -91,6 +93,7 @@ import Metal
         ctx: ctx, store: try SafetensorsStore(directory: dir), config: cfg, maxCtx: maxCtx,
         options: try engineOptions(cfg))
     let V = m.vocab
+    let fn = try routerCapture(m, routerAt)
     func logp(_ p: UnsafePointer<Float>) -> [Double] {
         var mx = -Double.infinity
         for i in 0..<V { mx = max(mx, Double(p[i])) }
@@ -99,19 +102,25 @@ import Metal
         let l = log(s) + mx
         return (0..<V).map { Double(p[$0]) - l }
     }
-    for (name, ids) in prompts {
+    // Every prompt's references (and, with --router-at, its positions and router files) before any run.
+    let runs = try prompts.map { name, ids in
         let base = repoRoot.path + "/ref/out/\(gen)/\(name)"
         let ref = try NPYArray(
             contentsOf: URL(fileURLWithPath: base + "_logits\(args.opts["ref"] == "mlx-f32" ? "_f32" : "").npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: base + "_mlx.json"), key: "ids")
         let steps = min(n, force.count, ref.shape[0] - 1)
         precondition(ref.kind == .f4 && ref.shape[1] == V)
+        return (name, ids, ref, force, steps, try routerRefs(fn, at: routerAt, base: base, steps: steps))
+    }
+    for (name, ids, ref, force, steps, rrefs) in runs {
         m.reset()
         _ = try m.prefill(ids, drafter: nil)
         var labLP = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
+        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:]
         for i in 0..<steps {
             _ = try m.stepLogits(force[i])
             labLP.append(logp(m.logits.contents().bindMemory(to: Float.self, capacity: V)))
+            if let fn, routerAt.contains(i + 1) { captures[i + 1] = fn.capturedRouter() }
         }
         var kls: [Double] = [], agree = 0, sig = 0.0, err = 0.0
         var misses: [String] = []  // positions with a different top-1 and mlx-lm's top1 − top2 margin there
@@ -144,6 +153,103 @@ import Metal
                 10 * log10(sig / max(err, 1e-300))))
         if !misses.isEmpty {
             print("  top-1 differs at (mlx-lm top1 - top2 margin): " + misses.joined(separator: ", "))
+        }
+        if let fn, let rrefs {
+            routerReport(name: name, at: routerAt, kls: kls, captures: captures, refs: rrefs, k: fn.K)
+        }
+    }
+}
+
+/// `--router-at P[,P…]`: decode positions (row j of the KL = after j forced steps) for the router report; [] without.
+func routerPositions() throws -> [Int] {
+    guard let v = args.opts["router-at"] else { return [] }
+    return try v.split(separator: ",").map {
+        guard let p = Int($0) else { throw UsageError("--router-at: \($0) is not a position") }
+        return p
+    }
+}
+
+/// `--router-at` given to a command that does not read it.
+func routerAtElsewhere(_ what: String) -> UsageError {
+    UsageError("--router-at: only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
+}
+
+/// The router capture on for `--router-at`: the model's FlashParts, or nil without the option.
+func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
+    guard !at.isEmpty else { return nil }
+    guard let fn = m.fn else {
+        throw UsageError("--router-at: only models whose router runs in FlashParts (Qwen4 MoE, Flash-Next)")
+    }
+    fn.captureRouter()
+    return fn
+}
+
+/// The reference's router gate logits of `base` (`_router_f32.npy`, `_router.npy`, [rows, L, E] fp32) for
+/// `--router-at`, after checking the positions against the run's `steps`; nil without the capture.
+func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -> (f32: [Float], bf16: [Float])? {
+    guard let fn else { return nil }
+    if at.contains(where: { $0 < 1 || $0 > steps }) {
+        throw UsageError("--router-at: positions 1…\(steps) (0 is the prefill, not captured)")
+    }
+    let L = fn.parts.count, E = fn.E
+    func load(_ tag: String) throws -> [Float] {
+        let a = try NPYArray(contentsOf: URL(fileURLWithPath: base + "_router\(tag).npy"))
+        guard a.kind == .f4, a.shape.count == 3, a.shape[1] == L, a.shape[2] == E, a.shape[0] > at.max()! else {
+            throw UsageError("\(base)_router\(tag).npy: shape \(a.shape), want [> \(at.max()!), \(L), \(E)] f4")
+        }
+        return a.floats()
+    }
+    return (try load("_f32"), try load(""))
+}
+
+/// Per position of `at`: the first layer where ingot's experts differ from the fp32 reference's top-k, with the gap
+/// between the experts ingot exchanged (and the reference's Kth − K+1th margin) against mlx-lm bf16's own logit error
+/// (a near-tie when within it), or that they are the same; the first differing layer beyond that error, if any; the
+/// first layer where ingot's router-logit error exceeds mlx-lm bf16's; and each layer's top-k of both. `refs`: the
+/// reference's gate logits (`routerRefs`).
+func routerReport(
+    name: String, at: [Int], kls: [Double], captures: [Int: [(experts: [Int], logits: [Float])]],
+    refs: (f32: [Float], bf16: [Float]), k: Int
+) {
+    for p in at {
+        let cap = captures[p]!
+        let L = cap.count, E = cap[0].logits.count
+        func row(_ r: [Float], _ l: Int) -> [Float] { Array(r[(p * L + l) * E..<(p * L + l + 1) * E]) }
+        let layers = (0..<L).map {
+            RouterLayer(
+                experts: cap[$0].experts, ingot: cap[$0].logits, f32: row(refs.f32, $0), bf16: row(refs.bf16, $0))
+        }
+        let v = RouterCompare.verdict(layers, k: k)
+        var line = String(format: "router at %@:%d (KL %.3f): ", name, p, kls[p])
+        if let d = v.diff {
+            line += String(
+                format: "experts differ first at layer %d: exchanged gap %.4f (reference margin Kth − K+1th %.4f), "
+                    + "mlx-lm bf16 error there %.4f, ingot's %.4f: %@", d.layer, d.gap, d.margin, d.bf16Error,
+                d.ingotError, d.nearTie ? "near-tie" : "beyond mlx-lm bf16's error")
+            line +=
+                v.beyond.map {
+                    String(
+                        format: "; first differing layer beyond mlx-lm bf16's error: %d (gap %.4f, margin %.4f, "
+                            + "bf16 error %.4f, ingot's %.4f)", $0.layer, $0.gap, $0.margin, $0.bf16Error,
+                        $0.ingotError)
+                } ?? "; no differing layer beyond mlx-lm bf16's error"
+        } else {
+            line += "same experts in all \(L) layers"
+        }
+        line +=
+            "; ingot's router error first exceeds mlx-lm bf16's: "
+            + (v.aboveBF16.map { "at layer \($0)" } ?? "never (after the last router)")
+        print(line)
+        for (l, x) in layers.enumerated() {
+            let ref = RouterCompare.topK(x.f32, k)
+            func es(_ ids: [Int], _ lg: [Float]) -> String {
+                ids.map { String(format: "%d:%.3f", $0, lg[$0]) }.joined(separator: " ")
+            }
+            print(
+                String(
+                    format: "  L%d %@ ingot %@ | f32 %@ | rel. error ingot %.1e, bf16 %.1e", l,
+                    Set(x.experts) == Set(ref) ? "same" : "DIFF", es(x.experts, x.ingot), es(ref, x.f32),
+                    v.relIngot[l], v.relBF16[l]))
         }
     }
 }

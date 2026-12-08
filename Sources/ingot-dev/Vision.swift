@@ -228,6 +228,7 @@ import IngotServe
         String.init)
     let n = args.int("n", 64)
     let root = URL(fileURLWithPath: args.str("root", "ref"))
+    let routerAt = try routerPositions()
     let (dir, cfg, ctx) = try loadModelFiles(model)
     guard let vc = try VisionConfig.from(configJSON: dir.appendingPathComponent("config.json")) else {
         throw UsageError("\(model): no vision_config")
@@ -242,6 +243,14 @@ import IngotServe
         ctx: ctx, store: store, config: cfg, maxCtx: (lens.max() ?? 0) + n + 64, options: try engineOptions(cfg))
     let tower = try VisionTower(ctx: ctx, store: store, config: vc)
     let V = m.vocab
+    let fn = try routerCapture(m, routerAt)
+    // With --router-at, every case's positions and router files before any run.
+    let rrefs = try cases.map { c in
+        let stem = URL(fileURLWithPath: c).deletingPathExtension().path
+        let rows = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy")).shape[0]
+        let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
+        return try routerRefs(fn, at: routerAt, base: stem, steps: min(n, force.count, rows - 1))
+    }
     func logp(_ p: UnsafePointer<Float>) -> [Double] {
         var mx = -Double.infinity
         for i in 0..<V { mx = max(mx, Double(p[i])) }
@@ -251,7 +260,7 @@ import IngotServe
         return (0..<V).map { Double(p[$0]) - l }
     }
     var all: [Double] = [], agreeAll = 0, big: [String] = [], flips: [String] = [], ties = 0
-    for c in cases {
+    for (c, rref) in zip(cases, rrefs) {
         let o = try jsonFile(c)
         let ids = (try field(o, "ids", as: [Int].self)).map { UInt32($0) }
         let stem = URL(fileURLWithPath: c).deletingPathExtension().path
@@ -295,9 +304,11 @@ import IngotServe
         _ = try m.prefill(ids, drafter: nil)
         m.attachImageRows(prompt: ids.count, [])
         var lab = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
+        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:]
         for i in 0..<steps {
             _ = try m.stepLogits(force[i])
             lab.append(logp(m.logits.contents().bindMemory(to: Float.self, capacity: V)))
+            if let fn, routerAt.contains(i + 1) { captures[i + 1] = fn.capturedRouter() }
         }
         var kls: [Double] = [], agree = 0
         ref.data.withUnsafeBytes { raw in
@@ -323,6 +334,9 @@ import IngotServe
             String(
                 format: "%@ (%d tok, %d images, positions = reference): KL mean %.5f, max %.4f, top-1 %d/%d", name,
                 ids.count, places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
+        if let fn, let rref {
+            routerReport(name: name, at: routerAt, kls: kls, captures: captures, refs: rref, k: fn.K)
+        }
     }
     let s = all.sorted()
     print(

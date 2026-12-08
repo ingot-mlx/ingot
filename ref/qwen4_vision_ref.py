@@ -28,6 +28,8 @@ CASE.json: {"messages": [...OpenAI-style, image parts as {"type": "image", "imag
 activation (tower and language model) in fp32, and the tower on the CPU: MLX's fp32 matmuls on the GPU of this Mac
 are not exact fp32 (relative error ~1e-4 against float64, 3e-7 on the CPU), which is the size of the differences
 being measured in the tower.
+--router (modes ref and logits): also each MoE layer's gate logits per row (`<case>_router*.npy`, fp32 [rows, L, E],
+the rows of `<case>_logits*.npy`) for ingot-dev vision --kl --router-at.
 """
 import argparse
 import hashlib
@@ -44,6 +46,8 @@ import mlx_vlm.models.qwen3_vl.vision as qwen3_vl_vision
 from mlx_vlm.models.qwen3_vl.vision import VisionModel
 from mlx_vlm.models.qwen4_moe.config import VisionConfig
 from PIL import Image, ImageOps
+
+from logits_ref import record_router
 
 IMAGE_PAD, VIDEO_PAD = 248056, 248057  # Qwen4's; main() takes the model's own from its config.json
 EOS = {248044, 248046}
@@ -272,6 +276,8 @@ def run_case(a, case_path, tower, model):
     for s in range(0, len(ids), a.chunk):
         logits = model(mx.array(ids[s:s + a.chunk])[None], cache=cache, input_embeddings=emb[:, s:s + a.chunk])
         mx.eval(logits)
+    # --router: the gate logits of each row next to its logits row (_router{tag}.npy, [rows, L, E]).
+    routers = [a.take()] if a.take else []
     if a.mode in ("gen", "ref"):
         # Greedy; its logits (last prompt row and each step's) are those of forcing its own tokens.
         eos = EOS
@@ -284,16 +290,25 @@ def run_case(a, case_path, tower, model):
                 break
             last = model(mx.array([[y]]), cache=cache)[0, -1]
             rows.append(np.array(last.astype(mx.float32)))
+            if a.take:
+                routers.append(a.take())
         json.dump({"ids": out}, open(os.path.join(a.out, f"{name}_gen{tag}.json"), "w"))
         if a.mode == "ref":
             np.save(os.path.join(a.out, f"{name}_logits{tag}.npy"), np.stack(rows[:len(out)]).astype(np.float32))
+            if a.take:
+                np.save(os.path.join(a.out, f"{name}_router{tag}.npy"),
+                        np.stack(routers[:len(out)]).astype(np.float32))
         print(name, "gen", len(out), flush=True)
         return
     force = json.load(open(a.force))["ids"][: a.n]
     rows = [np.array(logits[0, -1].astype(mx.float32))]
     for t in force:
         rows.append(np.array(model(mx.array([[t]]), cache=cache)[0, -1].astype(mx.float32)))
+        if a.take:
+            routers.append(a.take())
     np.save(os.path.join(a.out, f"{name}_logits{tag}.npy"), np.stack(rows).astype(np.float32))
+    if a.take:
+        np.save(os.path.join(a.out, f"{name}_router{tag}.npy"), np.stack(routers).astype(np.float32))
     print(name, "logits", len(rows), flush=True)
 
 
@@ -310,7 +325,10 @@ def main():
     ap.add_argument("--tower-bits", type=int, default=0)
     ap.add_argument("--force", help="gen json whose ids are forced (logits mode)")
     ap.add_argument("--chunk", type=int, default=2048)
+    ap.add_argument("--router", action="store_true",
+                    help="modes ref and logits: also the router gate logits per row (_router[_f32].npy)")
     a = ap.parse_args()
+    a.take = None
     global IMAGE_PAD, VIDEO_PAD, EOS
     cfg = json.load(open(os.path.join(os.path.expanduser(a.model), "config.json")))
     IMAGE_PAD = cfg.get("image_token_id", IMAGE_PAD)
@@ -326,6 +344,8 @@ def main():
         if a.f32:
             model.set_dtype(mx.float32)
         patch_mrope(model)
+        if a.router:
+            a.take = record_router(model)
     for c in a.case:
         run_case(a, c, tower, model)
 
