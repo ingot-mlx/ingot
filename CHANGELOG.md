@@ -13,6 +13,14 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   0.8.3): the resized pixels byte for byte and the tower's relative error against the fp32 tower. Images do not reach
   prompts yet.
 
+### Fixed
+
+- `ingot serve` with experts on the SSD (Qwen4) no longer answers HTTP 500 with `kIOGPUCommandBufferCallbackErrorTimeout`
+  when the SSD is busy: the GPU waited for a prompt's PLE rows, read from the SSD ahead of the first layers' experts,
+  and macOS ends a command buffer whose wait for the CPU passes ~5 s. The rows are now read before the prefill's command
+  buffer is committed. Each request's log has a new line, `longest GPU wait for the CPU`, and `ingot-dev gen --check`
+  fails when it passes 1 s.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
