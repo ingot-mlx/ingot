@@ -155,6 +155,7 @@ extension FlashParts {
         for (i, b) in [qsaQK, q.wq, qsaQ, qsaRK].enumerated() { e.setBuffer(b, offset: 0, index: i) }
         e.setBytes(&p, length: MemoryLayout<QsaMParams>.size, index: 4)
         e.setBuffer(st, offset: 0, index: 5)
+        e.setBuffer(ropePos?.buffer ?? ctx.ropeZero, offset: 0, index: 6)
         e.dispatchThreadgroups(
             MTLSize(width: 5, height: rows, depth: 1), threadsPerThreadgroup: MTLSize(width: D, height: 1, depth: 1))
         let a = q.cur, b = 1 - q.cur
@@ -162,6 +163,7 @@ extension FlashParts {
         for (i, bf) in [qsaRK, q.hist[a], q.wk, q.bk].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
         e.setBytes(&p, length: MemoryLayout<QsaMParams>.size, index: 4)
         e.setBuffer(st, offset: 0, index: 5)
+        e.setBuffer(ropePos?.buffer ?? ctx.ropeZero, offset: 0, index: 6)
         e.dispatchThreadgroups(
             MTLSize(width: rows / 4 + 1, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: D, height: 1, depth: 1))

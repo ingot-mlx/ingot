@@ -21,6 +21,9 @@ struct AttnParams {
 /// Full attention layer (Qwen3.5/3.6, Flash-Next, LFM2) with B ≤ 16 rows over a KV cache of `ctx` positions.
 public final class AttentionLayer {
     public static let maxRows = 16
+    /// RoPE positions of the prompt (the model's; nil: a zero table, each position is itself).
+    public var ropePos: RopePositions?
+    var ropePosBuffer: MTLBuffer { ropePos?.buffer ?? ctx.ropeZero }
     /// Head dimension (ModelDims of the context: 256 in Qwen3.5/3.6, 64 in LFM2, 512 in Gemma 4's full layers, 576 in
     /// GLM's latent MLA; the kernels support 64, 128, 256, 512 and 576)
     /// and whether q_proj carries a per-head gate.
@@ -435,6 +438,7 @@ public final class AttentionLayer {
             enc.setComputePipelineState(try ctx.pipeline(treeBuf != nil ? "vattn_prework_i8t" : "vattn_prework_i8"))
             if let tb = treeBuf { enc.setBuffer(tb, offset: 0, index: 10) }
             if let qb = qkvBias { enc.setBuffer(qb, offset: 0, index: 12) }
+            enc.setBuffer(ropePosBuffer, offset: 0, index: 13)
             for (i, b) in [projOut, qNorm, kNorm, q, kc, ks].enumerated() {
                 enc.setBuffer(b, offset: i == 0 ? po : 0, index: i)
             }
@@ -596,6 +600,7 @@ extension AttentionLayer {
         try tseg(tl, e0, "attn.prework") { e in
             e.setComputePipelineState(try ctx.pipeline("vattn_prework_i8"))
             if let qb = qkvBias { e.setBuffer(qb, offset: 0, index: 12) }
+            e.setBuffer(ropePosBuffer, offset: 0, index: 13)
             for (i, b) in [s.proj, qNorm, kNorm, s.q, kc, ks].enumerated() { e.setBuffer(b, offset: 0, index: i) }
             e.setBytes(&ap, length: MemoryLayout<AttnParams>.size, index: 6)
             e.setBuffer(vt, offset: 0, index: 7)

@@ -210,7 +210,10 @@ extension HybridModel {
             for (i, t) in part.ids.enumerated() { tp[i] = t }
             for i in r..<M { tp[i] = 0 }
             selectPrefillPart(c)
-            try tseg(tl, e, "embed") { try encodeEmbed($0, tok: ptok, tokOffset: pc * 4, resid: ph, rows: M) }
+            try tseg(tl, e, "embed") {
+                try encodeEmbed($0, tok: ptok, tokOffset: pc * 4, resid: ph, rows: M)
+                try encodeImageRows($0, dst: fn?.S ?? ph, pos0: pc, rows: r)
+            }
             g.p0s.append(pc); g.rs.append(r); g.Ms.append(M)
             pc += r
         }

@@ -74,6 +74,9 @@ extension HybridModel {
         defer { if trace0 { print("prep n=\(n) c=\(c): " + trace.joined(separator: ", ")) } }
         if c == 0 { reset() }
         precondition(c < n && nacc == 0 && P == c)
+        // Image tokens arrive as key words (ImageKey): the model reads their pad token, and their rows come from
+        // `imageRows`.
+        let ids = realTokens(ids)
         flashSetHistory(ids, before: c)
         setDecodeChunk(promptTokens: n)
         let plan = promptPlan(count: n, from: c, genStart: genStart)
@@ -269,6 +272,8 @@ extension HybridModel {
         if let g = genStart, g > c, g < n, n - g <= R { s = g }
         if s < c { s = c }
         guard s > c else { return PromptPlan(s: s, batches: nil, head: 0) }
+        // Image rows are written over the embeddings in prefill only.
+        if let ir = imageRows, ir.overlaps(c..<n) { return PromptPlan(s: s, batches: nil, head: 0) }
         // From a start aligned to 64 past 0 (a prefix-cache entry, or a snapshot at such a point) the span goes
         // through prefill, as without cache: the prefill split at an aligned point is bit-identical to the whole one,
         // while the verification path sums in another order (the real Muse, 32 rows past its entry at 4672

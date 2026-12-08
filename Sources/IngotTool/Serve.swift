@@ -6,6 +6,7 @@ import IngotServe
 import Metal
 
 /// ingot serve --model org/repo|dir [--port 8090] [--host 127.0.0.1] [--name id] [--max-ctx N] [--snapshots 3]
+///           [--image-max-pixels 4194304] [--allow-image-urls] [--no-vision]
 ///           [--prefix-cache-gb 1] [--prefix-disk 0] [--chunk 2048] [--drafter none] [--mem-limit-gb N]
 ///           [--int8 0|1] [--qk8 0|1] [--copy auto|on|off]
 ///           [--dump-requests DIR] [--route-trace FILE] [--expert-preload 0|1] [--agent-guards on|off]
@@ -64,6 +65,7 @@ import Metal
     eng.generationMarker = info.dialect.generationMarker.map { info.tokenizer.encode($0).map { UInt32($0) } } ?? []
     eng.userMarker = info.dialect.userMarker.map { info.tokenizer.encode($0).map { UInt32($0) } } ?? []
     let server = ChatServer(engine: eng, info: info, modelId: args.str("name", model))
+    try setUpVision(server, eng, ctx, dir, m, host: host)
     switch args.str("agent-guards", "off") {
     case "on": server.agentGuards = true
     case "off": server.agentGuards = false
@@ -179,6 +181,26 @@ import Metal
         signals.append(src)
     }
     dispatchMain()
+}
+
+/// Images: models whose checkpoint has the vision tower (Qwen3.5/3.6/4 with vision_config and its weights).
+@MainActor func setUpVision(
+    _ server: ChatServer, _ eng: InferenceEngine, _ ctx: MetalContext, _ dir: URL, _ m: HybridModel, host: String
+) throws {
+    guard let tw = try openVision(ctx, dir, m) else { return }
+    eng.vision = tw
+    var v = VisionServeOptions(
+        directory: dir, config: tw.cfg, maxPixels: args.opts["image-max-pixels"].flatMap { Int($0) })
+    let loopback = ["127.0.0.1", "localhost", "::1"].contains(host)
+    v.allowURLs = loopback || args.flags.contains("allow-image-urls")
+    server.vision = v
+    eng.towerRowBytes = VisionTower.rowBytes(tw.cfg, pixels: v.prep.maxPixels)
+    print(
+        String(
+            format: "vision: tower %.2f GB (bf16); images up to %.1f MP (--image-max-pixels; the model's own "
+                + "maximum is %.1f MP); URLs: data:%@", Double(tw.weightBytes) / 1e9,
+            Double(v.prep.maxPixels) / 1e6,
+            Double(v.modelMaxPixels) / 1e6, v.allowURLs ? ", http(s), file" : " only (--allow-image-urls)"))
 }
 
 /// Batching: models without a drafter that the joint round covers serve up to 4 conversations per round, as

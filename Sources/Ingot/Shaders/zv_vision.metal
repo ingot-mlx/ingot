@@ -13,8 +13,10 @@ inline void vt_store(device half* o, size_t i, float v, uint lo) {
     o[i] = hi;
     if (lo) o[lo + i] = half(v - float(hi));
 }
-// Attention head dimension padded to 96 (3 simdgroups of 32 dimensions); 72 real, the rest zeros.
-constant constexpr uint VT_HDP = 96, VT_ANSG = VT_HDP / 32;
+// Attention head dimension padded to 80 (5 fragments of 16 dimensions; VisionTower.headPad); 72 real, the rest zeros.
+constant constexpr uint VT_HDP = 80;
+// Simdgroups (of 16 queries each) per vt_attn threadgroup (VisionTower.attnSimdgroups).
+constant constexpr uint VT_ASG = 8;
 
 // ---------------------------------------------------------------------------------------------------------------
 // LayerNorm with bias over D (eps), fp32 in, half out: o[r, i] = (x − μ)·rsqrt(σ² + eps)·w + b. Grid (rows), VT_TG
@@ -132,8 +134,8 @@ inline float vt_gelu_erf(float x) { return 0.5f * x * (1.0f + vt_erf(x * 0.70710
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// qkv [rows, 3·H·hd] fp32 (bias not yet added) → q, k, v half [H, rowsPad, 96] with the 2D RoPE on q and k
-// (dimension d rotates with angle a[r, d mod hd/2], halves (d, d ± hd/2)); dims hd…95 zero. Grid (96, rows, 3·H).
+// qkv [rows, 3·H·hd] fp32 (bias not yet added) → q, k, v half [H, rowsPad, VT_HDP] with the 2D RoPE on q and k
+// (dimension d rotates with angle a[r, d mod hd/2], halves (d, d ± hd/2)); dims hd…VT_HDP−1 zero. Grid (VT_HDP, rows, 3·H).
 struct VtRopeParams { uint H; uint rows; uint rowsPad; uint lo; uint r0; uint hd; };   // lo: q/k low halves (0: none); r0: first row of the chunk
 
 [[kernel]] void vt_qkv_rope(const device float*  qkv [[buffer(0)]],
@@ -144,9 +146,9 @@ struct VtRopeParams { uint H; uint rows; uint rowsPad; uint lo; uint r0; uint hd
                             device half*         v   [[buffer(5)]],
                             constant VtRopeParams& p [[buffer(6)]],
                             uint3 gid [[thread_position_in_grid]]) {
-    const uint HD = p.hd, HALF = HD / 2;   // 72 in the real tower (padded to VT_HDP = 96)
+    const uint HD = p.hd, HALF = HD / 2;   // 72 in the real tower (padded to VT_HDP)
     const uint d = gid.x, rl = gid.y, r = p.r0 + rl, which = gid.z / p.H, h = gid.z % p.H;
-    // q and k [H, rowsPad, 96]; v transposed [H, 96, rowsPad] (the B operand of P·V).
+    // q and k [H, rowsPad, VT_HDP]; v transposed [H, VT_HDP, rowsPad] (the B operand of P·V).
     device half* dst = which == 2 ? v + (size_t(h) * VT_HDP + d) * p.rowsPad + r
                                   : (which == 0 ? q : k) + (size_t(h) * p.rowsPad + r) * VT_HDP + d;
     const uint lo = which == 2 ? 0 : p.lo;
@@ -167,20 +169,28 @@ struct VtRopeParams { uint H; uint rows; uint rowsPad; uint lo; uint r0; uint hd
 // ---------------------------------------------------------------------------------------------------------------
 // Bidirectional attention inside segments of `seg` rows (an image is one segment; a video, one per frame group):
 // out[r, h·hd + d] = Σ_j softmax_j(q·k_j / √hd) v_j over the keys j of r's segment that are < rows. Flash on NAX:
-// each simdgroup owns 16 queries of one head with the 96 padded dimensions (no reduction between simdgroups), keys in
-// blocks of 32; V comes transposed ([H, 96, rowsPad]). Threadgroup = 4 simdgroups (64 queries). Grid (rowsPad / 64, H).
+// each simdgroup owns 16 queries of one head with the VT_HDP padded dimensions (no reduction between simdgroups), keys
+// in blocks of 32; V comes transposed ([H, VT_HDP, rowsPad]). Threadgroup = VT_ASG simdgroups that share each key
+// block: its K (high and low halves) and V are read once into threadgroup memory and every simdgroup takes its
+// fragments from there (a simdgroup's arithmetic is the same as reading them itself). The threadgroup's queries are
+// in one segment (Swift checks it). Grid (rowsPad / (16·VT_ASG), H). The padding only adds zeros, so its width does
+// not change a bit of the result.
 struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; uint qklo; uint plo; uint outlo; uint hd; };
+constant constexpr uint VT_KLD = VT_HDP + 8, VT_VLD = 32 + 8;   // threadgroup row strides (padded against conflicts)
 
-[[kernel]] void vt_attn(const device half* q   [[buffer(0)]],   // [H, rowsPad, 96]
-                        const device half* k   [[buffer(1)]],   // [H, rowsPad, 96]
-                        const device half* vt  [[buffer(2)]],   // [H, 96, rowsPad]
+[[kernel]] void vt_attn(const device half* q   [[buffer(0)]],   // [H, rowsPad, VT_HDP]
+                        const device half* k   [[buffer(1)]],   // [H, rowsPad, VT_HDP]
+                        const device half* vt  [[buffer(2)]],   // [H, VT_HDP, rowsPad]
                         device half*       out [[buffer(3)]],   // [rowsPad, H·hd]
                         constant VtAttnParams& p [[buffer(4)]],
                         uint2 tg [[threadgroup_position_in_grid]],
                         ushort sg [[simdgroup_index_in_threadgroup]],
-                        ushort lane [[thread_index_in_simdgroup]]) {
-    constexpr int DC = VT_HDP / 16;   // 6 chunks of 16 dimensions
-    const uint h = tg.y, q0 = tg.x * 64 + sg * 16;
+                        ushort lane [[thread_index_in_simdgroup]],
+                        ushort tid [[thread_index_in_threadgroup]]) {
+    constexpr int DC = VT_HDP / 16;   // 5 chunks of 16 dimensions
+    constexpr uint T = 32 * VT_ASG;
+    threadgroup half ks[32 * VT_KLD], kls[32 * VT_KLD], vs[VT_HDP * VT_VLD];
+    const uint h = tg.y, q0 = tg.x * (16 * VT_ASG) + sg * 16;
     const short2 co = nax_coord(lane);
     const uint fm = co.x, fn = co.y;
     const device half* qh = q + (size_t(h) * p.rowsPad + q0) * VT_HDP;
@@ -194,17 +204,36 @@ struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; ui
     NAX_UNROLL for (int c = 0; c < DC; c++) o[c] = 0;
     float m0 = -INFINITY, m1 = -INFINITY, l0 = 0, l1 = 0;
     for (uint kb = s0; kb < s1; kb += 32) {
+        // The block's K (32 keys × VT_HDP, high and low halves) and V (VT_HDP × 32) into threadgroup memory.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = tid; i < 32 * (VT_HDP / 8); i += T) {
+            const uint r = i / (VT_HDP / 8), c8 = (i % (VT_HDP / 8)) * 8;
+            const device half* src = kh + size_t(kb + r) * VT_HDP + c8;
+            *(threadgroup half4*)(ks + r * VT_KLD + c8) = *(const device half4*)src;
+            *(threadgroup half4*)(ks + r * VT_KLD + c8 + 4) = *(const device half4*)(src + 4);
+            if (p.qklo) {
+                *(threadgroup half4*)(kls + r * VT_KLD + c8) = *(const device half4*)(src + p.qklo);
+                *(threadgroup half4*)(kls + r * VT_KLD + c8 + 4) = *(const device half4*)(src + p.qklo + 4);
+            }
+        }
+        for (uint i = tid; i < VT_HDP * 4; i += T) {
+            const uint d = i / 4, c8 = (i % 4) * 8;
+            const device half* src = vh + size_t(d) * p.rowsPad + kb + c8;
+            *(threadgroup half4*)(vs + d * VT_VLD + c8) = *(const device half4*)src;
+            *(threadgroup half4*)(vs + d * VT_VLD + c8 + 4) = *(const device half4*)(src + 4);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         nax_ffrag sa = 0, sb = 0;
         NAX_UNROLL for (int c = 0; c < DC; c++) {
             nax_hfrag k0f, k1f;
-            nax_load(k0f, kh + size_t(kb) * VT_HDP + 16 * c, VT_HDP, co);
-            nax_load(k1f, kh + size_t(kb + 16) * VT_HDP + 16 * c, VT_HDP, co);
+            nax_load(k0f, ks + 16 * c, VT_KLD, co);
+            nax_load(k1f, ks + 16 * VT_KLD + 16 * c, VT_KLD, co);
             nax_mma2(sa, sb, qa[c], k0f, k1f);
             if (p.qklo) {
                 // q·k with both compensated: qh·kh + ql·kh + qh·kl.
                 nax_mma2(sa, sb, ql[c], k0f, k1f);
-                nax_load(k0f, kh + p.qklo + size_t(kb) * VT_HDP + 16 * c, VT_HDP, co);
-                nax_load(k1f, kh + p.qklo + size_t(kb + 16) * VT_HDP + 16 * c, VT_HDP, co);
+                nax_load(k0f, kls + 16 * c, VT_KLD, co);
+                nax_load(k1f, kls + 16 * VT_KLD + 16 * c, VT_KLD, co);
                 nax_mma2(sa, sb, qa[c], k0f, k1f);
             }
         }
@@ -227,7 +256,7 @@ struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; ui
             const float pva = exp(sa[e] - mn), pvb = exp(sb[e] - mn);
             if (e < 4) rs0 += pva + pvb; else rs1 += pva + pvb;
             pa[0][e] = half(pva); pa[1][e] = half(pvb);
-            pl[0][e] = half(pva - float(pa[0][e])); pl[1][e] = half(pvb - float(pa[1][e]));
+            if (p.plo) { pl[0][e] = half(pva - float(pa[0][e])); pl[1][e] = half(pvb - float(pa[1][e])); }
         }
         rs0 += simd_shuffle_xor(rs0, 1); rs0 += simd_shuffle_xor(rs0, 8);
         rs1 += simd_shuffle_xor(rs1, 1); rs1 += simd_shuffle_xor(rs1, 8);
@@ -237,10 +266,18 @@ struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; ui
         NAX_UNROLL for (int kc = 0; kc < 2; kc++) {
             NAX_UNROLL for (int j = 0; j < DC / 2; j++) {
                 nax_hfrag v0f, v1f;
-                nax_load(v0f, vh + size_t(32 * j) * p.rowsPad + kb + 16 * kc, p.rowsPad, co);
-                nax_load(v1f, vh + size_t(32 * j + 16) * p.rowsPad + kb + 16 * kc, p.rowsPad, co);
+                nax_load(v0f, vs + (32 * j) * VT_VLD + 16 * kc, VT_VLD, co);
+                nax_load(v1f, vs + (32 * j + 16) * VT_VLD + 16 * kc, VT_VLD, co);
                 nax_mma2(o[2 * j], o[2 * j + 1], pa[kc], v0f, v1f);
                 if (p.plo) nax_mma2(o[2 * j], o[2 * j + 1], pl[kc], v0f, v1f);
+            }
+            if (DC % 2) {
+                // The odd last chunk: one 16×16 product (the operation's second half goes to a scratch fragment).
+                nax_hfrag vf;
+                nax_ffrag spare = 0;
+                nax_load(vf, vs + (16 * (DC - 1)) * VT_VLD + 16 * kc, VT_VLD, co);
+                nax_mma2(o[DC - 1], spare, pa[kc], vf, vf);
+                if (p.plo) nax_mma2(o[DC - 1], spare, pl[kc], vf, vf);
             }
         }
     }
@@ -252,4 +289,23 @@ struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; ui
                      p.outlo);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Image rows into the embeddings of a prefill chunk: row r (prompt position pos0 + r) whose map entry is ≥ 0 takes
+// that row of the tower's output, in each of `copies` streams (Flash-Next's hyper-connections: 4; else 1).
+// Grid (D, rows).
+struct VisInjectParams { uint pos0; uint D; uint ld; uint copies; uint mlen; };
+
+[[kernel]] void vis_inject(device float*         dst  [[buffer(0)]],
+                           const device float*   rows [[buffer(1)]],   // [image tokens, D]
+                           const device int*     map  [[buffer(2)]],   // [mlen]: row of each position, −1 for text
+                           constant VisInjectParams& p [[buffer(3)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, r = gid.y, pos = p.pos0 + r;
+    if (i >= p.D || pos >= p.mlen) return;
+    const int k = map[pos];
+    if (k < 0) return;
+    const float v = rows[size_t(k) * p.D + i];
+    for (uint c = 0; c < p.copies; c++) dst[size_t(r) * p.ld + c * p.D + i] = v;
 }

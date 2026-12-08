@@ -138,6 +138,14 @@ process, with its DFlash2 or DFlash v1 drafter when the family has one (`--draft
   in `ref/api-surface.txt`.
 - **Tool calls:** the syntax is detected from the chat template (Qwen XML, LFM pythonic, GLM, Hermes JSON, Gemma 4,
   Muse ATEM, gpt-oss harmony) and returned as OpenAI `tool_calls`, also when streaming.
+- **Images** (Qwen4-35B-A3B and other Qwen3.5/3.6/4 checkpoints that carry their vision tower: `vision_config` and
+  `model.visual.*` weights; mlx-calib's `vision` subcommand adds the official tower to a calibrated text checkpoint):
+  `image_url` and `input_image` content parts in user and tool messages, as `data:` URLs, or as `http(s)://`, `file://`
+  URLs and absolute paths when the server listens on loopback (`--allow-image-urls` otherwise). The tower runs in bf16
+  on the GPU and `ingot plan` counts it. Images larger than 4 MP are scaled down (`--image-max-pixels`; the model's own
+  preprocessing goes up to 16.7 MP) and `detail: "low"` caps one at 512 × 512. The same image sent again resumes from
+  the prefix cache without running the tower again. The output is text; `--no-vision` loads the text model only. Design:
+  [ADR 0009](docs/adr/0009-image-input-for-qwen4-and-qwen36.md).
 - **Tokenizer and template** in Swift: BPE over `tokenizer.json` and `chat_template.jinja` through swift-jinja.
 - **Prefix cache:** after each reply the state stays reusable, with snapshots at turn boundaries, so the next turn
   starts from the longest cached prefix. Entries across sessions live in an LRU (`--prefix-cache-gb`, 0 = off) and are

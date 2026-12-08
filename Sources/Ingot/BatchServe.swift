@@ -17,6 +17,8 @@ import Metal
 /// A request for the engine loop of ingot serve. The callbacks run on the engine thread.
 public final class EngineRequest: @unchecked Sendable {
     public let prompt: [UInt32]
+    /// Images of the prompt (its image tokens are key words, ImageKey); InferenceEngine.pendingImages.
+    public var images: [InferenceEngine.EngineImage] = []
     public let maxTokens: Int
     public let sampling: SamplingParams
     public let stopTokens: Set<UInt32>
@@ -90,7 +92,8 @@ extension InferenceEngine {
 
     /// The slotted conversations also share rounds: models without a drafter whose layers the joint round
     /// covers. False: each request takes today's path alone in its slot, one after another.
-    var joint: Bool { drafter == nil && model.batchUnsupported == nil }
+    /// With a vision tower, no joint rounds: the RoPE positions (mRoPE with images) are the bound conversation's.
+    var joint: Bool { drafter == nil && model.batchUnsupported == nil && vision == nil }
 
     /// Keeps up to `slots` conversations in `serve` (1 = a single one), in joint rounds if `joint`, else one at a
     /// time; the extra slots hold `positions` positions each and are allocated at the first concurrent request (one
@@ -122,6 +125,7 @@ extension InferenceEngine {
                 let j = pickSlot(r, busy: []) ?? 0
                 bind(j)
                 do {
+                    pendingImages = r.images
                     let yield: (() -> Bool)? =
                         batchSlots > 1 && joint ? { [unowned self] in self.admissible(q, busy: [j]) != nil } : nil
                     let res = try generate(
@@ -281,6 +285,7 @@ extension InferenceEngine {
     /// token; nil if that already ends it. The rest as `decodePlain` would: the same uniforms and counters.
     func startJoint(_ r: EngineRequest, slot j: Int) throws -> JointConversation? {
         bind(j)
+        pendingImages = r.images
         var (res, first, rng) = try start(prompt: r.prompt, maxTokens: r.maxTokens, sampling: r.sampling)
         res.stats.tokens = [first]
         log?(

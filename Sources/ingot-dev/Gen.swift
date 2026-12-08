@@ -8,7 +8,7 @@ import Metal
 // ref/out/prompts/<name>.json); the output is written to ref/out/gen/<name>_ingot_<mode>.json.
 
 /// ingot-dev gen --prompts chat,512,4K --n 512 --mode both|spec|normal [--nostop] [--jsonl path --label label]
-///             [--check] [--golden f.json [--write-golden]] [--golden-logits [--logits-store dir]]
+///             [--check] [--golden f.json [--write-golden]] [--golden-logits [--logits-store dir]] [--no-vision]
 @MainActor func cmdGen() throws {
     let model = try args.required("model", modelHelp)
     let names = args.str("prompts", "chat").split(separator: ",").map(String.init)
@@ -57,6 +57,11 @@ import Metal
                 format: "drafter: %.1f s, %.2f GB (%@)", dr!.loadSeconds, Double(dr!.weightBytes) / 1e9,
                 dr!.v1 ? "DFlash v1, 4 bits, block 8" : "4 bits + bf16 codebooks"))
     }
+    // The vision tower of a checkpoint that has one, loaded as ingot serve loads it (its weights and work count in the
+    // plan and stay resident; text prompts never run it): the text-only speed with the tower (--no-vision: without).
+    let tower = try openVision(ctx, dir, m)
+    defer { withExtendedLifetime(tower) {} }
+    if let tower { print(String(format: "vision tower: %.2f GB (bf16), loaded", Double(tower.weightBytes) / 1e9)) }
     print(String(format: "Metal memory allocated: %.2f GB", Double(ctx.device.currentAllocatedSize) / 1e9))
     checkPlanAfterLoad(plan, device: ctx.device)
     // Warm-up: compiles the pipelines.

@@ -233,6 +233,7 @@ inline uint qsa_nacc(constant QsaMParams& p, const device uint* st) { return (p.
                            device float*        rk  [[buffer(3)]],   // [rows, 128]
                            constant QsaMParams& p   [[buffer(4)]],
                            const device uint*   st  [[buffer(5)]],
+                           const device int4*   mp  [[buffer(6)]],   // RoPE positions (ac_rope_pos.metal)
                            uint2 tg [[threadgroup_position_in_grid]],
                            uint d [[thread_index_in_threadgroup]],
                            ushort sg [[simdgroup_index_in_threadgroup]],
@@ -247,7 +248,8 @@ inline uint qsa_nacc(constant QsaMParams& p, const device uint* st) { return (p.
     const float rr = rsqrt((part[0] + part[1] + part[2] + part[3]) / float(QSA_D) + p.eps);
     xs[d] = x * rr * wq[d];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float o = qsa_rope(xs[d], xs[d < 32 ? d + 32 : (d < 64 ? d - 32 : d)], d, float(qsa_P(p, st) + r), p.theta);
+    float o = qsa_rope(xs[d], xs[d < 32 ? d + 32 : (d < 64 ? d - 32 : d)], d, rp_at(mp, qsa_P(p, st) + r, d % 32),
+                       p.theta);
     if (p.flags & 1) o = float(bfloat(o));
     q[(size_t(r) * QSA_H + h) * QSA_D + d] = o;
 }
@@ -260,6 +262,7 @@ inline uint qsa_nacc(constant QsaMParams& p, const device uint* st) { return (p.
                              device float*        bk    [[buffer(3)]],   // [blocks, 128]
                              constant QsaMParams& p     [[buffer(4)]],
                              const device uint*   st    [[buffer(5)]],
+                             const device int4*   mp    [[buffer(6)]],   // RoPE positions (ac_rope_pos.metal)
                              uint tg [[threadgroup_position_in_grid]],
                              uint d [[thread_index_in_threadgroup]],
                              ushort sg [[simdgroup_index_in_threadgroup]],
@@ -281,7 +284,8 @@ inline uint qsa_nacc(constant QsaMParams& p, const device uint* st) { return (p.
     const float rr = rsqrt((part[0] + part[1] + part[2] + part[3]) / float(QSA_D) + p.eps);
     xs[d] = m * rr * wk[d];
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float o = qsa_rope(xs[d], xs[d < 32 ? d + 32 : (d < 64 ? d - 32 : d)], d, float(4 * b), p.theta);
+    // RoPE of the block's first token (with images, its 3D position: transformers keeps that token's cos/sin).
+    float o = qsa_rope(xs[d], xs[d < 32 ? d + 32 : (d < 64 ? d - 32 : d)], d, rp_at(mp, 4 * b, d % 32), p.theta);
     if (p.flags & 1) o = float(bfloat(o));
     bk[size_t(b) * QSA_D + d] = o;
 }

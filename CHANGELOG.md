@@ -8,13 +8,38 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ### Added
 
+- Image input for Qwen4-35B-A3B (and any Qwen3.5/3.6/4 checkpoint that carries its vision tower, `vision_config` and
+  `model.visual.*`): `ingot serve` takes OpenAI `image_url` (and `input_image`) content parts in user and tool
+  messages, as `data:` URLs or, when it listens on loopback (or with `--allow-image-urls`), `http(s)://`, `file://`
+  URLs and absolute paths; `detail: "low"` caps an image at 512 × 512. `ingot run --image FILE[,FILE…]`. The output
+  is still text. The tower runs in bf16 on the GPU (0.90 GB, counted by `ingot plan`, which says how much expert
+  cache it takes); the same image sent again (another question, an agent's next turn) resumes from the prefix cache
+  and reuses the tower's output of the last image instead of running the tower again (a 4 MP image takes ~25 s of
+  tower on an M6), another image never does. The model is a checkpoint with the tower: mlx-calib's `vision`
+  subcommand adds the official tower (bf16) to a calibrated text checkpoint, language weights unchanged. `--no-vision`
+  loads the text model only.
+- `--image-max-pixels N` (`ingot serve`, `ingot run`): images larger than N pixels are scaled down to it (default
+  4,194,304, i.e. 4 MP). **This differs from the model's own preprocessing**, which goes up to 16.7 MP (16,384 image
+  tokens and ~1 GB of tower work per image); the server logs a line for every image the cap reduces further than the
+  model would. Raise it up to 16777216 to match the model exactly.
 - `ingot-dev vision --model DIR --case FILE`: the image preprocessing and the vision tower of a Qwen3-VL-style
   checkpoint (Qwen4, Qwen3.6 with `vision_config` and `model.visual.*`) against `ref/qwen4_vision_ref.py` (mlx-vlm
-  0.8.3): the resized pixels byte for byte and the tower's relative error against the fp32 tower. Images do not reach
-  prompts yet.
+  0.8.3): the resized pixels byte for byte and the tower's relative error against the fp32 tower. `ingot-dev vision
+  --kl --cases …` gives the next-token KL against the fp32 reference with images; `--ref-tower` feeds the reference's
+  own tower rows, leaving the language model's share.
+
+### Changed
+
+- The vision tower is up to 3.9 times faster on large images (on an M6: 4 MP 23.4 → 6.0 s, 1.7 MP 4.8 → 1.6 s, 0.4 MP
+  unchanged at 0.52 s). Its attention reads each key block once per 128 queries and pads the head to 80 instead of 96
+  (both bit-identical), and the matmuls and q·k are compensated (high and low halves) only in images of up to 1 MP:
+  past that the uncompensated tower keeps the next-token KL with images below mlx-vlm bf16's against the fp32
+  reference. Images of up to 1 MP give the same rows as before.
 
 ### Fixed
 
+- Vision tower scratch: a tower whose output is wider than its MLP and merger (a toy's) overflowed a buffer on images
+  of more than 4096 patches. Real checkpoints were not affected.
 - `ingot serve` with experts on the SSD (Qwen4) no longer answers HTTP 500 with `kIOGPUCommandBufferCallbackErrorTimeout`
   when the SSD is busy: the GPU waited for a prompt's PLE rows, read from the SSD ahead of the first layers' experts,
   and macOS ends a command buffer whose wait for the CPU passes ~5 s. The prefill's rows are now read before the command

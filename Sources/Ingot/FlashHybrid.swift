@@ -231,7 +231,7 @@ extension HybridModel {
     func flashSetHistory(_ ids: [UInt32], before c: Int) {
         guard fn != nil, c > 0 else { return }
         let hp = ptok.contents().bindMemory(to: UInt32.self, capacity: maxCtx + chunkRows)
-        for q in max(0, c - 2)..<c { hp[q] = ids[q] }
+        for q in max(0, c - 2)..<c { hp[q] = realToken(ids[q]) }
     }
 }
 
