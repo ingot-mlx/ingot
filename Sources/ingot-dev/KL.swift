@@ -170,7 +170,7 @@ func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
     guard let fn = m.fn else {
         throw UsageError("--router-at: only models whose router runs in FlashParts (Qwen4 MoE, Flash-Next)")
     }
-    fn.captureRouter(true)
+    fn.captureRouter()
     return fn
 }
 
