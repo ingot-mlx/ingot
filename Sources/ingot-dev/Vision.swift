@@ -284,8 +284,9 @@ import IngotServe
         // The mRoPE positions of this very prompt against the reference's own (`positions`, [3][n]).
         if let want = o["positions"] as? [[Int]] {
             let pos = MRope.positions(count: ids.count, images: places).pos
-            guard pos.map({ Int($0.0) }) == want[0] && pos.map({ Int($0.1) }) == want[1]
-                && pos.map({ Int($0.2) }) == want[2]
+            guard
+                pos.map({ Int($0.0) }) == want[0] && pos.map({ Int($0.1) }) == want[1]
+                    && pos.map({ Int($0.2) }) == want[2]
             else { throw UsageError("\(name): mRoPE positions differ from the reference's") }
         }
         m.reset()

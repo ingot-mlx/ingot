@@ -161,7 +161,8 @@ import UniformTypeIdentifiers
         k >= img.prompt.start + img.prompt.tokens && t2.source != "none",
         "resumed at \(k) (\(t2.source)) of \(t2.n), past turn 1's image (turn 1: \(t1.n) tokens)")
     check(t2cold.cached == k, "the reference resumed at the same point (\(t2cold.cached), \(t2cold.source))")
-    check(t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine with the same state")
+    check(
+        t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine with the same state")
 
     // 5. With and without the drafter.
     if dr != nil {
