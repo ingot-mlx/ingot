@@ -221,6 +221,22 @@ import Testing
         #expect(ms >= 3 && ms < 50, "\(ms) ms")
     }
 
+    @Test func testBulkWaitIsMeasured() throws {
+        // A prefill layer fetched ahead (`.bulk`): the GPU waits on `readyEvent` for the read, which the thread starts
+        // only after 100 ms of other work. That wait for the CPU counts like an answer's.
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        let queue = MTLCreateSystemDefaultDevice()!.makeCommandQueue()!
+        s.enqueue(ExpertStream.Job(value: 0, layer: 0, kind: .sync(work: { usleep(100_000) })))
+        let cb = queue.makeCommandBuffer()!
+        s.prefillBeginBulk(cb, cb.makeComputeCommandEncoder()!, layer: 0).endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let ms = s.takeLongestAnswerMs()
+        #expect(ms >= 80 && ms < ExpertStream.answerBudgetMs, "\(ms) ms")
+    }
+
     @Test func tooSmallCacheIsRejected() throws {
         // Fewer than two layers' worth of slots (ring + one layer): the error --expert-cache-gb reports.
         #expect(throws: SafetensorsError.self) { try Fixture(layers: 3, experts: 8, slots: 15) }

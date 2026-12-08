@@ -24,7 +24,7 @@ extension ExpertStream {
         }
         e.endEncoding()
         enqueue(Job(value: pfSeq, layer: layer, kind: .bulk, pf: pfSeq))
-        cb.encodeWaitForEvent(readyEvent, value: pfSeq)
+        encodeReadyWait(cb, value: pfSeq)
         return cb.makeComputeCommandEncoder()!
     }
 
@@ -35,7 +35,7 @@ extension ExpertStream {
         pfSeq += 1
         e.endEncoding()
         enqueue(Job(value: pfSeq, layer: layer, kind: .bulk, pf: pfSeq))
-        cb.encodeWaitForEvent(readyEvent, value: pfSeq)
+        encodeReadyWait(cb, value: pfSeq)
         return cb.makeComputeCommandEncoder()!
     }
 
@@ -59,6 +59,14 @@ extension ExpertStream {
         e.endEncoding()
         cb.encodeSignalEvent(doneEvent, value: pfSeq)
         return cb.makeComputeCommandEncoder()!
+    }
+
+    /// The GPU waits for the read ahead `v` (`readyEvent`, signaled by `pf`). It first signals `arriveEvent`: the wait
+    /// for the CPU starts there (`pf` measures it, from the listener's notice, a few µs late).
+    func encodeReadyWait(_ cb: MTLCommandBuffer, value v: UInt64) {
+        cb.encodeSignalEvent(arriveEvent, value: v)
+        arriveEvent.notify(arriveListener, atValue: v) { [pf] _, _ in pf.arrived(v) }
+        cb.encodeWaitForEvent(readyEvent, value: v)
     }
 
     func enqueue(_ j0: Job) {

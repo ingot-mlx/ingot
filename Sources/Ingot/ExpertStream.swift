@@ -54,6 +54,10 @@ public final class ExpertStream: @unchecked Sendable {
     /// Prefill: the CPU signals `ready` (v) when the layer of job v has its experts; the GPU signals `done` (v)
     /// when it has finished the MoE of that layer (its ring slots become free).
     let readyEvent: MTLSharedEvent, doneEvent: MTLSharedEvent
+    /// Signaled by the GPU just before each wait on `readyEvent`, with its value: when that wait starts (PfTracker).
+    let arriveEvent: MTLSharedEvent
+    let arriveListener = MTLSharedEventListener(
+        dispatchQueue: DispatchQueue(label: "expert.arrive", qos: .userInteractive))
     var pfSeq: UInt64 = 0
     // Pass-through ring (touched only by the CPU thread): free slots and, in order, the occupied ones with the `done`
     // value that frees them.
@@ -157,21 +161,22 @@ public final class ExpertStream: @unchecked Sendable {
     }
     public internal(set) var stats = Stats()
     let statsLock = NSLock()
-    /// The longest GPU wait for the CPU's answer since the last `takeLongestAnswerMs` (per job, from the GPU's signal
-    /// to its answer: the spin's end when the thread waited for the signal, otherwise the later of its queuing and the
-    /// previous answer, an upper bound; `statsLock`). macOS stops a command buffer whose wait for the CPU passes ~5 s
-    /// (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks hold it to. `resetStats`
-    /// does not clear it.
+    /// The longest GPU wait for the CPU thread's answer since the last `takeLongestAnswerMs` (per job, from the GPU's
+    /// signal to its answer: the spin's end when the thread waited for the signal, otherwise the later of its queuing
+    /// and the previous answer, an upper bound; `statsLock`). The GPU's waits for the reads ahead (`readyEvent`) are
+    /// measured by `pf`. macOS stops a command buffer whose wait for the CPU passes ~5 s
+    /// (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks hold them to.
+    /// `resetStats` does not clear it.
     var longestAnswerNs: UInt64 = 0
     /// When the CPU thread last answered `event` (its own).
     var lastAnswerNs: UInt64 = 0
     package static let answerBudgetMs = 1000.0
 
-    /// The longest GPU wait for the CPU since the last call (ms), and starts over.
+    /// The longest GPU wait for the CPU since the last call (ms; answers and reads ahead), and starts over.
     package func takeLongestAnswerMs() -> Double {
         statsLock.lock()
         defer { statsLock.unlock() }
-        let ms = Double(longestAnswerNs) / 1e6
+        let ms = Double(max(longestAnswerNs, pf.takeLongestWaitNs())) / 1e6
         longestAnswerNs = 0
         return ms
     }
@@ -216,7 +221,7 @@ public final class ExpertStream: @unchecked Sendable {
 
     let bulkQueue = DispatchQueue(label: "expert.bulk", qos: .userInteractive, attributes: .concurrent)
     /// Jobs ahead (`bulk`) in flight; signals `readyEvent` in order.
-    lazy var pf = PfTracker(event: readyEvent)
+    let pf: PfTracker
 
     /// Cache slots lent to the prefill ring (returned at the first decode job) and the maximum.
     var borrowed: [Int32] = []
@@ -377,8 +382,11 @@ public final class ExpertStream: @unchecked Sendable {
         event.signaledValue = 0
         readyEvent = ctx.device.makeSharedEvent()!
         readyEvent.signaledValue = 0
+        pf = PfTracker(event: readyEvent)
         doneEvent = ctx.device.makeSharedEvent()!
         doneEvent.signaledValue = 0
+        arriveEvent = ctx.device.makeSharedEvent()!
+        arriveEvent.signaledValue = 0
         // The pass-through area goes in the first Z slots and the cache in the ones above.
         ringFree = (0..<Int32(Z)).reversed()
         lastPfValue = [UInt64](repeating: 0, count: numLayers)
