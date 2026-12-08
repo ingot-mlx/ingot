@@ -219,50 +219,6 @@ public final class ChatServer: @unchecked Sendable {
         return try prompt(body: b, info: info, images: &none)
     }
 
-    /// The prompt of a request body with its images and videos: ids (each image's and video group's tokens as key
-    /// words) and the blocks the engine reads, images and video groups in prompt order. `note` gets a line for each
-    /// image or video the server's caps reduce. ingot serve's requests and ingot-dev's cases go through it.
-    public static func preparedPrompt(
-        body: Data, info: ChatModelInfo, vision: VisionServeOptions?, video: VideoServeOptions?,
-        note: (String) -> Void = { _ in }
-    ) throws -> (text: String, ids: [UInt32], images: [InferenceEngine.EngineImage]) {
-        let b = try JSONValue.parse(body)
-        let r = try media(body: b, info: info, vision: vision, video: video, note: note)
-        return (r.text, r.ids, r.images)
-    }
-
-    static func media(
-        body b: JSONValue, info: ChatModelInfo, vision: VisionServeOptions?, video: VideoServeOptions?,
-        note: (String) -> Void
-    ) throws -> (
-        text: String, ids: [UInt32], images: [InferenceEngine.EngineImage], messages: [JSONValue],
-        tools: [JSONValue]?
-    ) {
-        var parts: [ImagePart]? = vision == nil ? nil : []
-        var notes: [String] = []
-        var videos: [PreparedVideo] = []
-        var loadVideos: (([VideoPart]) throws -> [PreparedVideo])?
-        if let vo = video, let v = vision {
-            loadVideos = { p in
-                videos = try Self.loadVideos(p, vo, allowURLs: v.allowURLs) { notes.append($0) }
-                return videos
-            }
-        }
-        let (text, promptIds, msgs, tools) = try Self.prompt(body: b, info: info, images: &parts, videos: loadVideos)
-        var ids = promptIds.map { UInt32($0) }
-        var images: [InferenceEngine.EngineImage] = []
-        if let parts, !parts.isEmpty, let v = vision {
-            let prepared = try Self.loadImages(parts.filter { $0.video == nil }, v) { notes.append($0) }
-            let (keyIds, blocks) = try VisionPrompt.expand(
-                ids: ids, images: prepared, videos: videos, imagePad: v.imageToken,
-                videoPad: video?.videoToken ?? UInt32.max, merge: v.merge)
-            ids = keyIds
-            images = blocks.map { InferenceEngine.EngineImage(prompt: $0.place, image: $0.image) }
-        }
-        for n in notes { note(n) }
-        return (text, ids, images, msgs, tools)
-    }
-
     /// `prompt`, with the image and video parts (in order) into `images` when it is not nil (a model with a vision
     /// tower): the template writes one image pad for each image and one video placeholder for each video, which
     /// `videos` (the videos' parts → their preprocessing) turns into one timestamped block per temporal group before
