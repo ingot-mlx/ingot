@@ -421,11 +421,7 @@ extension HybridModel {
             // With the routing trace each round waits for the previous one: the MoE buffers belong to a single round.
             // KVPool: if the extra round would fall outside the mapped KV, the tail is left empty and mapped below.
             let grow = bound + 2 * B > lim && lim < maxCtx
-            // Flash-Next without a drafter: every round waits for the previous one, so the CPU knows its tokens and
-            // reads its PLE rows before the commit (FlashHybrid.encodeFlashVerifyEmbed).
-            let defer_ =
-                grow || routeTrace != nil || (fn != nil && dr == nil)
-                || (copyOn && copyProposal(room: lim - bound) != nil)
+            let defer_ = grow || routeTrace != nil || (copyOn && copyProposal(room: lim - bound) != nil)
             // ingot serve batching: no further round, so the last emitted token stays outside the cache.
             let yieldNow = decodeYield?() ?? false
             extra = !yieldNow && !defer_ && bound + B <= lim
@@ -580,9 +576,8 @@ extension HybridModel {
         let sampling = sampling.chainSampling
         let rnd = sampling == nil ? nil : roundUniforms(maxTokens: maxTokens, rng: &rng)
         let P0 = P
-        // Flash-Next: rounds are not chained, so the CPU knows each round's token and reads its PLE rows before the
-        // commit (FlashHybrid.encodeFlashVerifyEmbed).
-        let chain = fn == nil
+        // Only the first round's token is on the CPU (Flash-Next reads its PLE rows before the commit); the chained
+        // ones take theirs from the GPU.
         func encodeRound(posBound: Int, unchained: Bool) throws -> MTLCommandBuffer {
             let te = DispatchTime.now().uptimeNanoseconds
             let cb = ctx.queue.makeCommandBuffer()!
@@ -624,9 +619,7 @@ extension HybridModel {
             // ingot serve batching (decodeYield): no further round, so the last emitted token stays outside the cache.
             let yieldNow = decodeYield?() ?? false
             let extra = !yieldNow && P0 + enqueued + 1 <= lim && st.tokens.count + inflight.count < maxTokens
-            if chain && extra {
-                inflight.append(try encodeRound(posBound: P0 + enqueued, unchained: false)); enqueued += 1
-            }
+            if extra { inflight.append(try encodeRound(posBound: P0 + enqueued, unchained: false)); enqueued += 1 }
             let cb = inflight.removeFirst()
             cb.waitUntilCompleted()
             if let err = cb.error { throw err }
@@ -650,9 +643,6 @@ extension HybridModel {
                 done = true; finish = .length
             }
             if let onTokens, !onTokens([t]), !done { done = true; finish = .cancelled }
-            if !chain && extra && !done {
-                inflight.append(try encodeRound(posBound: P0 + enqueued, unchained: true)); enqueued += 1
-            }
             if yieldNow && !done && inflight.isEmpty { done = true; finish = .cancelled; decodeYielded = true }
             if !done && inflight.isEmpty { done = true; finish = .contextFull }
             if done { break }

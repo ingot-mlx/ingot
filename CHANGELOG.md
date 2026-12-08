@@ -17,10 +17,10 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 - `ingot serve` with experts on the SSD (Qwen4) no longer answers HTTP 500 with `kIOGPUCommandBufferCallbackErrorTimeout`
   when the SSD is busy: the GPU waited for a prompt's PLE rows, read from the SSD ahead of the first layers' experts,
-  and macOS ends a command buffer whose wait for the CPU passes ~5 s. The rows are now read before the command buffer is
-  committed, in prefill and in the decode rounds without a drafter (no longer chained; drafter rounds, whose tokens are
-  drafted on the GPU, still have the GPU wait for them). Each request's log has a new line, `longest GPU wait for the
-  CPU`, split into expert answers, PLE rows and reads ahead, and `ingot-dev gen --check` fails when it passes 1 s.
+  and macOS ends a command buffer whose wait for the CPU passes ~5 s. The prefill's rows are now read before the command
+  buffer is committed (chained decode rounds, whose tokens come from the GPU, still have the GPU wait for theirs). Each
+  request's log has a new line, `longest GPU wait for the CPU`, split into expert answers, PLE rows and reads ahead, and
+  `ingot-dev gen --check` fails when it passes 1 s.
 
 ## [0.2.0] - 2026-12-06
 
