@@ -204,8 +204,9 @@ func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -
 
 /// Per position of `at`: the first layer where ingot's experts differ from the fp32 reference's top-k, with the gap
 /// between the experts ingot exchanged (and the reference's Kth − K+1th margin) against mlx-lm bf16's own logit error
-/// (a near-tie when within it), or that they are the same; the first differing layer beyond that error, if any; the first layer where ingot's router-logit error
-/// exceeds mlx-lm bf16's; and each layer's top-k of both. `refs`: the reference's gate logits (`routerRefs`).
+/// (a near-tie when within it), or that they are the same; the first differing layer beyond that error, if any; the
+/// first layer where ingot's router-logit error exceeds mlx-lm bf16's; and each layer's top-k of both. `refs`: the
+/// reference's gate logits (`routerRefs`).
 func routerReport(
     name: String, at: [Int], kls: [Double], captures: [Int: [(experts: [Int], logits: [Float])]],
     refs: (f32: [Float], bf16: [Float]), k: Int
