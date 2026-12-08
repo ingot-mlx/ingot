@@ -167,7 +167,7 @@ extension HybridModel {
         var pleFetch: PLEFetch?
     }
 
-    /// Flash-Next: the fetch of a group's PLE rows, running while the group is encoded.
+    /// Flash-Next: the fetch of a group's PLE rows on the expert thread, running while the group is encoded.
     final class PLEFetch: @unchecked Sendable {
         let done = DispatchGroup()
         var error: Error?
@@ -227,29 +227,34 @@ extension HybridModel {
         }
         g.end = pc
         if let fn, let es = expertStream {
-            // The PLE rows, fetched while the group is encoded and waited for before its command buffer is committed
-            // (`PLEFetch.finish`): the GPU never waits for them. Their reads grow with the group's rows and the SSD's
-            // latency (48 random 4 KiB reads per token in Qwen4's MLX form); a GPU wait for them, or for the experts
-            // queued behind them on the expert thread, passed macOS's ~5 s limit under SSD load. Every group writes its
-            // rows into the same buffers, which the previous group's chunks read at the PLE layer: first wait until
-            // the GPU is past it (its MoE there signals `done`). Without it, when no expert has to be read from the SSD
-            // (all of them cached, e.g. after `ingot serve`'s preload) the CPU gets ahead of the GPU and rewrites rows
-            // the previous group has not used yet: a wrong prefill from the third group on (32K prompts).
-            g.prows = Array(fn.prowPool.prefix(parts.count))
-            let dsts = g.prows.map { UInt(bitPattern: $0.contents()) }, lists = idxs
-            let rowsCache = fn.pleRows, after = fn.plePfDone, fetch = PLEFetch()
+            // The PLE rows: fetched on the expert thread ahead of the group's expert reads (the SSD serves them first),
+            // while the group is encoded, and waited for before its command buffer is committed (`PLEFetch.finish`):
+            // the GPU never waits for them. Their reads grow with the group's rows and the SSD's latency (48 random
+            // 4 KiB reads per token in Qwen4's MLX form); a GPU wait for them, or for the experts queued behind them,
+            // passed macOS's ~5 s limit under SSD load. Every group writes its rows into the same buffers, which the
+            // previous group's chunks read at the PLE layer: first wait until the GPU is past it (its MoE there
+            // signals `done`). Without it, when no expert has to be read from the SSD (all of them cached, e.g. after
+            // `ingot serve`'s preload) the CPU gets ahead of the GPU and rewrites rows the previous group has not used
+            // yet: a wrong prefill from the third group on (32K prompts).
+            let prows = Array(fn.prowPool.prefix(parts.count)), rowsCache = fn.pleRows, after = fn.plePfDone
+            let lists = idxs, fetch = PLEFetch()
+            g.prows = prows
             g.pleFetch = fetch
-            DispatchQueue.global(qos: .userInteractive).async(group: fetch.done) {
-                es.waitDone(after)
-                do {
-                    for (c, l) in lists.enumerated() {
-                        try l.withUnsafeBufferPointer {
-                            try rowsCache.fetch(
-                                $0.baseAddress!, count: l.count, into: UnsafeMutableRawPointer(bitPattern: dsts[c])!)
-                        }
-                    }
-                } catch { fetch.error = error }
-            }
+            fetch.done.enter()
+            es.enqueue(
+                ExpertStream.Job(
+                    value: 0, layer: 0,
+                    kind: .sync(work: {
+                        es.waitDone(after)
+                        do {
+                            for (c, l) in lists.enumerated() {
+                                try l.withUnsafeBufferPointer {
+                                    try rowsCache.fetch($0.baseAddress!, count: l.count, into: prows[c].contents())
+                                }
+                            }
+                        } catch { fetch.error = error }
+                        fetch.done.leave()
+                    })))
         }
         return g
     }
