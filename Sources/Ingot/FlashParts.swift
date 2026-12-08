@@ -119,6 +119,9 @@ public final class FlashParts {
     var S: MTLBuffer
     /// PLE rows of each chunk of a group (prow[c]) and indices (pidx).
     var prowPool: [MTLBuffer]
+    /// The `done` value (ExpertStream) the GPU signals past the PLE layer of the last prefill group: the next group
+    /// rewrites `prowPool` only after it.
+    var plePfDone: UInt64 = 0
     // Work buffers (rows ≤ C).
     let nrm, nrmH, dp, low, lowH, inj, g, xh, br, rr: MTLBuffer
     let logitsR, inds, wts, sgate, offsets, sorted, pos, tiles, args, hE, yE, gu, hs, sh: MTLBuffer

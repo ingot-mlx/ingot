@@ -90,8 +90,10 @@ func cmdRowsCal() throws {
                 for i in 0..<8 { tp[i] = gen[i] }
                 // With SSD-streamed experts (Flash-Next) verification cuts the encoder: continue with the one it
                 // returns.
-                try m.encodeVerify(e, rows: 8, drafter: dr, state: sb, posBound: P, rowLimit: true, cb: cb)
-                    .endEncoding()
+                try m.encodeVerify(
+                    e, rows: 8, drafter: dr, state: sb, posBound: P, rowLimit: true, cb: cb, tokensOnCPU: false
+                )
+                .endEncoding()
                 cb.commit(); cb.waitUntilCompleted()
                 if let err = cb.error { throw err }
                 t.append((cb.gpuEndTime - cb.gpuStartTime) * 1e3)

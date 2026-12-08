@@ -148,6 +148,7 @@ extension HybridModel {
                 }
             }
         }
+        try g.pleFetch?.finish()
         P = g.end
         nacc = 0
         return e
@@ -161,8 +162,9 @@ extension HybridModel {
         var i8: [DenseI8Scratch?] = [], qk8: [(q: MTLBuffer, s: MTLBuffer)?] = []
         /// Fetch ahead all the experts of each layer.
         var bulk = false
-        /// Flash-Next: PLE rows of each chunk (ExpertStream fetches them ahead; awaited with `vPle`).
-        var prows: [MTLBuffer] = [], vPle: UInt64 = 0
+        /// Flash-Next: PLE rows of each chunk, fetched before the group's command buffer is committed.
+        var prows: [MTLBuffer] = []
+        var pleFetch: PLEFetch?
     }
 
     /// A layer of a chunk of the group: what the skeleton decides.
@@ -217,24 +219,10 @@ extension HybridModel {
         }
         g.end = pc
         if let fn, let es = expertStream {
-            let prows = Array(fn.prowPool.prefix(parts.count)), rowsCache = fn.pleRows, lists = idxs
-            g.prows = prows
-            let pleLayer = fn.fmt.pleLayer
-            g.vPle = es.enqueueAhead {
-                // Every group writes its rows into the same buffers, which the previous group's chunks read at the PLE
-                // layer: first wait until the GPU is past it (its MoE there signals `done`; that job ran before this
-                // one, the queue is in order). Without it, when no expert has to be read from the SSD (all of them
-                // cached, e.g. after `ingot serve`'s preload) the CPU gets ahead of the GPU and rewrites rows the
-                // previous group has not used yet: a wrong prefill from the third group on (32K prompts).
-                es.waitDone(es.lastPfValue[pleLayer])
-                do {
-                    for (c, l) in lists.enumerated() {
-                        try l.withUnsafeBufferPointer {
-                            try rowsCache.fetch($0.baseAddress!, count: l.count, into: prows[c].contents())
-                        }
-                    }
-                } catch { preconditionFailure("Flash-Next: \(error)") }
-            }
+            // The PLE rows, read before the group's command buffer is committed (`fetchRows`, `finish` at the end of
+            // encodePrefillGroup).
+            g.prows = Array(fn.prowPool.prefix(parts.count))
+            g.pleFetch = fn.fetchRows(es, idxs, into: g.prows)
         }
         return g
     }

@@ -184,6 +184,62 @@ import Testing
         f.checkTables()
     }
 
+    /// One GPU wait for the CPU through the serving thread, as `signalOnly` and `waitAnswer` encode it: the job is
+    /// queued, the "GPU" signals its value and spins until the thread answers.
+    static func answer(_ s: ExpertStream, work: @escaping () -> Void) {
+        s.nextValue += 2
+        let v = s.nextValue - 1
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: work)))
+        s.event.signaledValue = v
+        while s.event.signaledValue < v + 1 { usleep(100) }
+    }
+
+    @Test func testLongestAnswerTakesAndResets() throws {
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        Self.answer(s) { usleep(3000) }
+        Self.answer(s) { usleep(7000) }
+        // `.custom` is the PLE rows of a round: counted as such, not as an expert answer.
+        let first = s.takeLongestWaits()
+        #expect(first.ple >= 7 && first.ple < ExpertStream.answerBudgetMs, "\(first.ple) ms")
+        #expect(first.experts == 0 && first.ahead == 0 && first.longest == first.ple)
+        #expect(s.takeLongestWaits().longest == 0)
+    }
+
+    @Test func testWaitStartsAtTheSignal() throws {
+        // The GPU signals 50 ms after the job is queued (encoded ahead, e.g. behind a prefill): only the 3 ms from the
+        // signal to the answer are a wait.
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        s.nextValue += 2
+        let v = s.nextValue - 1
+        s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: { usleep(3000) })))
+        usleep(50000)
+        s.event.signaledValue = v
+        while s.event.signaledValue < v + 1 { usleep(100) }
+        let ms = s.takeLongestWaits().longest
+        #expect(ms >= 3 && ms < 50, "\(ms) ms")
+    }
+
+    @Test func testBulkWaitIsMeasured() throws {
+        // A prefill layer fetched ahead (`.bulk`): the GPU waits on `readyEvent` for the read, which the thread starts
+        // only after 100 ms of other work. That wait for the CPU counts like an answer's.
+        let f = try Fixture(layers: 3, experts: 8, slots: 20)
+        defer { try? FileManager.default.removeItem(at: f.url) }
+        let s = f.stream
+        let queue = MTLCreateSystemDefaultDevice()!.makeCommandQueue()!
+        s.enqueue(ExpertStream.Job(value: 0, layer: 0, kind: .sync(work: { usleep(100_000) })))
+        let cb = queue.makeCommandBuffer()!
+        s.prefillBeginBulk(cb, cb.makeComputeCommandEncoder()!, layer: 0).endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let w = s.takeLongestWaits()
+        #expect(w.ahead >= 80 && w.ahead < ExpertStream.answerBudgetMs, "\(w.ahead) ms")
+        #expect(w.experts == 0 && w.ple == 0)
+    }
+
     @Test func tooSmallCacheIsRejected() throws {
         // Fewer than two layers' worth of slots (ring + one layer): the error --expert-cache-gb reports.
         #expect(throws: SafetensorsError.self) { try Fixture(layers: 3, experts: 8, slots: 15) }

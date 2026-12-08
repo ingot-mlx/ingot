@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 
 /// Cache of Flash-Next PLE table rows (ple.bin, 320 M rows of 100 B, 163 per 16 KiB page) in CPU memory:
 /// set-associative (16 ways, the least recently used in the set is evicted), and misses are read from the SSD
@@ -6,8 +7,8 @@ import Foundation
 /// read). Splash 1.4.0 does the same with 511 MiB (`SparseRowStore`); it touched ~47 rows per round.
 ///
 /// `fetch` copies the requested rows, in order, into a staging buffer read by `fn_ple_gather`; the GPU never reads the
-/// cache, so evicting a row has no races with the GPU. It is called from a single thread (ExpertStream's, or the
-/// prefill's); only the reads run in parallel.
+/// cache, so evicting a row has no races with the GPU. It is called from a single thread (ExpertStream's: its jobs
+/// from `FlashParts.fetchRows` and the drafter rounds'); only the reads run in parallel.
 /// In Qwen4 MoE's MLX form (`FlashNextFormat.Kind.mlx`) the rows come from the 16 tables of the safetensors: each row
 /// is three reads (codes, scales and biases of its head's table) put together in the same row layout (codes | scales |
 /// biases), so the cache and `fn_ple_gather` do not change.
@@ -211,5 +212,49 @@ public final class FlashPLERows: @unchecked Sendable {
             if mincore(base + o, pg, &vec) == 0, vec[0] & 1 != 0 { resident += 1 }
         }
         return (resident, rows.count)
+    }
+}
+
+/// The fetch of PLE rows on the expert thread (`FlashParts.fetchRows`), running while the caller encodes.
+final class PLEFetch: @unchecked Sendable {
+    let done = DispatchGroup()
+    var error: Error?
+    /// Waits for the rows (before the commit).
+    func finish() throws {
+        done.wait()
+        if let error { throw error }
+    }
+}
+
+extension FlashParts {
+    /// The PLE rows of `lists` (`pleH` table indices per row) into `prows` (one buffer per list), for a prefill group or
+    /// a round whose tokens the CPU knows. Read on the expert thread ahead of the jobs queued after it (the SSD serves
+    /// them before the experts), while the caller encodes; the caller calls `finish` before committing its command
+    /// buffer, so the GPU never waits for them. Their reads grow with the rows and the SSD's latency (48 random 4 KiB
+    /// reads per token in Qwen4's MLX form): a GPU wait for them, or for the experts queued behind them, passed macOS's
+    /// ~5 s limit for a wait for the CPU under SSD load. The rows go into buffers that the previous prefill group's
+    /// chunks read at the PLE layer: first wait until the GPU is past it (`plePfDone`). Without it, when no expert
+    /// has to be read from the SSD (all of them cached, e.g. after `ingot serve`'s preload) the CPU gets ahead of the
+    /// GPU and rewrites rows the previous group has not used yet: a wrong prefill from the third group on (32K
+    /// prompts).
+    func fetchRows(_ es: ExpertStream, _ lists: [[UInt32]], into prows: [MTLBuffer]) -> PLEFetch {
+        precondition(lists.count <= prows.count)
+        let rowsCache = pleRows, after = plePfDone, fetch = PLEFetch()
+        fetch.done.enter()
+        es.enqueue(
+            ExpertStream.Job(
+                value: 0, layer: 0,
+                kind: .sync(work: {
+                    es.waitDone(after)
+                    do {
+                        for (c, l) in lists.enumerated() {
+                            try l.withUnsafeBufferPointer {
+                                try rowsCache.fetch($0.baseAddress!, count: l.count, into: prows[c].contents())
+                            }
+                        }
+                    } catch { fetch.error = error }
+                    fetch.done.leave()
+                })))
+        return fetch
     }
 }

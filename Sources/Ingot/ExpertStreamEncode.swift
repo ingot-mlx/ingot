@@ -24,7 +24,7 @@ extension ExpertStream {
         }
         e.endEncoding()
         enqueue(Job(value: pfSeq, layer: layer, kind: .bulk, pf: pfSeq))
-        cb.encodeWaitForEvent(readyEvent, value: pfSeq)
+        encodeReadyWait(cb, value: pfSeq)
         return cb.makeComputeCommandEncoder()!
     }
 
@@ -35,7 +35,7 @@ extension ExpertStream {
         pfSeq += 1
         e.endEncoding()
         enqueue(Job(value: pfSeq, layer: layer, kind: .bulk, pf: pfSeq))
-        cb.encodeWaitForEvent(readyEvent, value: pfSeq)
+        encodeReadyWait(cb, value: pfSeq)
         return cb.makeComputeCommandEncoder()!
     }
 
@@ -54,22 +54,6 @@ extension ExpertStream {
         return cb.makeComputeCommandEncoder()!
     }
 
-    /// CPU work ahead of the GPU (the PLE rows of a prefill group): queued now and the GPU waits for its value with
-    /// `waitReady` where it needs it.
-    public func enqueueAhead(_ work: @escaping () -> Void) -> UInt64 {
-        pfSeq += 1
-        enqueue(Job(value: pfSeq, layer: 0, kind: .custom(work: work, ahead: true), pf: pfSeq))
-        return pfSeq
-    }
-
-    public func waitReady(_ cb: MTLCommandBuffer, _ e: MTLComputeCommandEncoder, value v: UInt64)
-        -> MTLComputeCommandEncoder
-    {
-        e.endEncoding()
-        cb.encodeWaitForEvent(readyEvent, value: v)
-        return cb.makeComputeCommandEncoder()!
-    }
-
     /// Prefill, after the MoE of the layer in the last chunk of the group: its ring slots become free.
     public func prefillEnd(_ cb: MTLCommandBuffer, _ e: MTLComputeCommandEncoder) -> MTLComputeCommandEncoder {
         e.endEncoding()
@@ -77,7 +61,17 @@ extension ExpertStream {
         return cb.makeComputeCommandEncoder()!
     }
 
-    func enqueue(_ j: Job) {
+    /// The GPU waits for the read ahead `v` (`readyEvent`, signaled by `pf`). It first signals `arriveEvent`: the wait
+    /// for the CPU starts there (`pf` measures it, from the listener's notice, a few µs late).
+    func encodeReadyWait(_ cb: MTLCommandBuffer, value v: UInt64) {
+        cb.encodeSignalEvent(arriveEvent, value: v)
+        arriveEvent.notify(arriveListener, atValue: v) { [pf] _, _ in pf.arrived(v) }
+        cb.encodeWaitForEvent(readyEvent, value: v)
+    }
+
+    func enqueue(_ j0: Job) {
+        var j = j0
+        j.queuedNs = DispatchTime.now().uptimeNanoseconds
         jobLock.lock()
         jobs.append(j)
         jobLock.unlock()

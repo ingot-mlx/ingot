@@ -77,7 +77,7 @@ extension HybridModel {
             guard let cb = ctx.queue.makeCommandBuffer(), let e = cb.makeComputeCommandEncoder() else {
                 throw SafetensorsError.io("cb")
             }
-            try encodeVerify(e, rows: 1, drafter: nil, cb: cb).endEncoding()
+            try encodeVerify(e, rows: 1, drafter: nil, cb: cb, tokensOnCPU: true).endEncoding()
             st.encodeMs.append(Double(DispatchTime.now().uptimeNanoseconds - te) / 1e6)
             cb.commit()
             cb.waitUntilCompleted()
@@ -129,7 +129,7 @@ extension HybridModel {
             }
             if pending > 0 { try dr.encodeContext(e, rows: B, nvalid: pending, pos0: pendingPos) }
             try dr.encodeBlock(e, P: P, embed: embed, lmHead: lmHead, vtok: tok)
-            try encodeVerify(e, rows: B, drafter: dr, cb: cb).endEncoding()
+            try encodeVerify(e, rows: B, drafter: dr, cb: cb, tokensOnCPU: false).endEncoding()
             st.encodeMs.append(Double(DispatchTime.now().uptimeNanoseconds - te) / 1e6)
             cb.commit()
             cb.waitUntilCompleted()
@@ -354,7 +354,10 @@ extension HybridModel {
                 }
             }
             if isTree { setTree(treeState) }
-            e = try encodeVerify(e, rows: rows, drafter: dr, state: sbuf, posBound: posBound, rowLimit: onGPU, cb: cb)
+            // The CPU knows the tokens of a round that is not chained and has no drafted tokens (copy, or no drafter).
+            e = try encodeVerify(
+                e, rows: rows, drafter: dr, state: sbuf, posBound: posBound, rowLimit: onGPU, cb: cb,
+                tokensOnCPU: inflight.isEmpty && (copy != nil || dr == nil))
             if isTree { setTree(nil) }
             var rg = UInt32(ring), nr = UInt32(onGPU ? 0 : rows)
             e = tcut(cb, e, "accept", -1)
@@ -573,11 +576,14 @@ extension HybridModel {
         let sampling = sampling.chainSampling
         let rnd = sampling == nil ? nil : roundUniforms(maxTokens: maxTokens, rng: &rng)
         let P0 = P
-        func encodeRound(posBound: Int) throws -> MTLCommandBuffer {
+        // Only the first round's token is on the CPU (Flash-Next reads its PLE rows before the commit); the chained
+        // ones take theirs from the GPU.
+        func encodeRound(posBound: Int, unchained: Bool) throws -> MTLCommandBuffer {
             let te = DispatchTime.now().uptimeNanoseconds
             let cb = ctx.queue.makeCommandBuffer()!
             let e = try encodeVerify(
-                cb.makeComputeCommandEncoder()!, rows: 1, drafter: nil, state: sbuf, posBound: posBound, cb: cb)
+                cb.makeComputeCommandEncoder()!, rows: 1, drafter: nil, state: sbuf, posBound: posBound, cb: cb,
+                tokensOnCPU: unchained)
             var rg = UInt32(ring)
             if let sampling, let rnd {
                 if pen { try encodePenalties(e, rows: 1, params: sampling) }
@@ -605,7 +611,7 @@ extension HybridModel {
             cb.commit()
             return cb
         }
-        var inflight: [MTLCommandBuffer] = [try encodeRound(posBound: P0)]
+        var inflight: [MTLCommandBuffer] = [try encodeRound(posBound: P0, unchained: true)]
         var enqueued = 1, r = 0
         var lastGpuEnd: CFTimeInterval = 0
         while true {
@@ -613,7 +619,7 @@ extension HybridModel {
             // ingot serve batching (decodeYield): no further round, so the last emitted token stays outside the cache.
             let yieldNow = decodeYield?() ?? false
             let extra = !yieldNow && P0 + enqueued + 1 <= lim && st.tokens.count + inflight.count < maxTokens
-            if extra { inflight.append(try encodeRound(posBound: P0 + enqueued)); enqueued += 1 }
+            if extra { inflight.append(try encodeRound(posBound: P0 + enqueued, unchained: false)); enqueued += 1 }
             let cb = inflight.removeFirst()
             cb.waitUntilCompleted()
             if let err = cb.error { throw err }

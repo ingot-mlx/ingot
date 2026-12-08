@@ -13,7 +13,7 @@ extension HybridModel {
         guard let cb = ctx.queue.makeCommandBuffer(), let e = cb.makeComputeCommandEncoder() else {
             throw SafetensorsError.io("cb")
         }
-        try encodeVerify(e, rows: 1, drafter: nil, cb: cb).endEncoding()
+        try encodeVerify(e, rows: 1, drafter: nil, cb: cb, tokensOnCPU: true).endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
         if let err = cb.error { throw err }
@@ -30,7 +30,12 @@ extension HybridModel {
         let pos: Int
         let rowLimit: Bool
         let cb: MTLCommandBuffer?
-        /// Flash-Next: PLE rows that the CPU fetches while the GPU computes the first layers.
+        /// The CPU knows the round's tokens (in `tok`) and position (`pos`): nothing still running on the GPU writes
+        /// them (an unchained round without drafted tokens).
+        let tokensOnCPU: Bool
+        /// Flash-Next: with `tokensOnCPU`, the PLE rows read before the commit; otherwise the `event` value the GPU
+        /// waits for at the PLE layer (the CPU reads them while the GPU computes the first layers).
+        var pleFetch: PLEFetch?
         var vPle: UInt64 = 0
     }
 
@@ -48,13 +53,15 @@ extension HybridModel {
     @discardableResult
     public func encodeVerify(
         _ e0: MTLComputeCommandEncoder, rows B: Int, drafter: DFlash2Drafter?, state: MTLBuffer? = nil,
-        posBound: Int? = nil, rowLimit: Bool = false, cb: MTLCommandBuffer? = nil
+        posBound: Int? = nil, rowLimit: Bool = false, cb: MTLCommandBuffer? = nil, tokensOnCPU: Bool
     ) throws -> MTLComputeCommandEncoder {
         precondition(!rowLimit || state != nil)
         precondition(
             expertStream == nil || cb != nil, "this path needs the command buffer with --expert-cache-gb")
         precondition(fn == nil || expertStream != nil, "Flash-Next without ExpertStream")
-        var v = VerifyCall(rows: B, drafter: drafter, state: state, pos: posBound ?? P, rowLimit: rowLimit, cb: cb)
+        var v = VerifyCall(
+            rows: B, drafter: drafter, state: state, pos: posBound ?? P, rowLimit: rowLimit, cb: cb,
+            tokensOnCPU: tokensOnCPU)
         var e = e0
         if let fn {
             e = try encodeFlashVerifyEmbed(e, fn: fn, &v)
@@ -78,6 +85,7 @@ extension HybridModel {
         e = flashCut(v, e, "head", -1)
         try encodeHead(e, resid: h, rows: B)
         try argmax(e, rows: B)
+        try v.pleFetch?.finish()
         return e
     }
 
@@ -133,7 +141,8 @@ extension HybridModel {
             }
             try encodeBranchEpilogue(e, l, resid: h, rows: B, ffn: false, prefill: false)
             _ = try encodeVerifyFFN(
-                e, layer: i, VerifyCall(rows: B, drafter: nil, state: nil, pos: P, rowLimit: false, cb: nil))
+                e, layer: i,
+                VerifyCall(rows: B, drafter: nil, state: nil, pos: P, rowLimit: false, cb: nil, tokensOnCPU: true))
         }
         try encodeHead(e, resid: h, rows: B)
         try argmax(e, rows: B)

@@ -17,9 +17,10 @@ extension HybridModel {
             UnsafeBufferPointer(start: fn.sPool[0].contents().bindMemory(to: Float.self, capacity: n), count: n))
     }
 
-    /// Embedding hook of the Flash-Next round: streams of tok[0..<B] and, for the PLE, indices on the GPU (the round
-    /// may come chained: the CPU does not know its tokens) and rows on the CPU while the GPU computes the first
-    /// layers (awaited at the PLE layer, `v.vPle`).
+    /// Embedding hook of the Flash-Next round: streams of tok[0..<B] and the PLE rows. When the CPU knows the round's
+    /// tokens (`v.tokensOnCPU`), it reads the rows before the commit (`fetchRows`, like the prefill): the GPU does not
+    /// wait for them. Otherwise (drafted tokens or a chained round: they exist only on the GPU) the indices come from
+    /// the GPU and the CPU reads the rows while the GPU computes the first layers (awaited at the PLE layer, `v.vPle`).
     func encodeFlashVerifyEmbed(
         _ e0: MTLComputeCommandEncoder, fn: FlashParts, _ v: inout VerifyCall
     ) throws -> MTLComputeCommandEncoder {
@@ -28,6 +29,15 @@ extension HybridModel {
         fn.S = fn.sPool[0]
         try encodeEmbed(e, tok: tok, tokOffset: 0, resid: h, rows: B)
         try fn.encodePleRound(e, tok: tok, hist: ptok, rows: B, pos: v.pos, state: v.state)
+        if v.tokensOnCPU {
+            // The same indices as `fn_ple_round`: the two previous tokens from the history by position.
+            let tp = tok.contents().bindMemory(to: UInt32.self, capacity: B)
+            let hp = ptok.contents().bindMemory(to: UInt32.self, capacity: v.pos)
+            let eos = fn.fmt.pleEos, ctx2 = [v.pos >= 2 ? hp[v.pos - 2] : eos, v.pos >= 1 ? hp[v.pos - 1] : eos]
+            let idx = fn.fmt.pleIndices(context: ctx2, tokens: Array(UnsafeBufferPointer(start: tp, count: B)))
+            v.pleFetch = fn.fetchRows(es, [idx], into: [fn.prowPool[0]])
+            return e
+        }
         let prow = fn.prowPool[0], pidx = fn.pidx, rowsCache = fn.pleRows
         (e, v.vPle) = es.signalOnly(
             cb, e, layer: 0,
@@ -38,7 +48,7 @@ extension HybridModel {
                             pidx.contents().bindMemory(to: UInt32.self, capacity: B * fn.pleH), count: B * fn.pleH,
                             into: prow.contents())
                     } catch { preconditionFailure("Flash-Next: \(error)") }
-                }, ahead: false))
+                }))
         return e
     }
 
@@ -50,7 +60,7 @@ extension HybridModel {
         let cb = v.cb!, B = v.rows, l = layers[i], lp = fn.parts[i]
         var e = e0
         if i == fn.fmt.pleLayer {
-            e = expertStream!.waitAnswer(cb, e, value: v.vPle, label: "ple", layer: i)
+            if v.pleFetch == nil { e = expertStream!.waitAnswer(cb, e, value: v.vPle, label: "ple", layer: i) }
             try fn.encodePLE(e, prow: fn.prowPool[0], rows: B, padded: B, prefill: false, nacc: nacc, state: v.state)
         }
         let q = fn.qsa[i]
@@ -137,7 +147,6 @@ extension HybridModel {
         precondition(capRows.isEmpty || convCaps.count == capRows.count)
         fn.S = fn.sPool[c]
         if i == fn.fmt.pleLayer {
-            if c == 0 { e = es.waitReady(cb, e, value: g.vPle) }
             try fn.encodePLE(e, prow: g.prows[c], rows: r, padded: M, prefill: true, nacc: 0, state: nil)
             if let k = lc.endSlot {
                 try copyBytes(e, fn.ple.hist[fn.ple.cur], captureConvTargets![k][0])
@@ -195,6 +204,7 @@ extension HybridModel {
         } else {
             e = es.prefillBeginInds(cb, e, layer: i, inds: fn.inds, rows: r)
         }
+        if i == fn.fmt.pleLayer && c == 0 { fn.plePfDone = es.pfSeq }
         try fn.encodeExperts(
             e, arena: arena, smap: es.smap, smapOff: smapOff, tiles: fn.tiles, args: fn.args, rows: r,
             nax: fn.naxBM(rows: r), i8: i8 != nil && int8Experts)

@@ -54,6 +54,10 @@ public final class ExpertStream: @unchecked Sendable {
     /// Prefill: the CPU signals `ready` (v) when the layer of job v has its experts; the GPU signals `done` (v)
     /// when it has finished the MoE of that layer (its ring slots become free).
     let readyEvent: MTLSharedEvent, doneEvent: MTLSharedEvent
+    /// Signaled by the GPU just before each wait on `readyEvent`, with its value: when that wait starts (PfTracker).
+    let arriveEvent: MTLSharedEvent
+    let arriveListener = MTLSharedEventListener(
+        dispatchQueue: DispatchQueue(label: "expert.arrive", qos: .userInteractive))
     var pfSeq: UInt64 = 0
     // Pass-through ring (touched only by the CPU thread): free slots and, in order, the occupied ones with the `done`
     // value that frees them.
@@ -102,9 +106,9 @@ public final class ExpertStream: @unchecked Sendable {
         case verifyInds(inds: MTLBuffer, wts: MTLBuffer?, rowState: MTLBuffer?, rows: Int, next: Int?)
         /// Flash-Next, prefill without fetching ahead: the top-k of the first `rows` rows of `inds`.
         case prefillInds(inds: MTLBuffer, rows: Int)
-        /// Someone else's work (Flash-Next's PLE table) on the same thread, with the GPU stopped at the barrier (or, with
-        /// `ahead`, ahead of the GPU: answered with `readyEvent` like `.bulk`).
-        case custom(work: () -> Void, ahead: Bool)
+        /// Someone else's work (Flash-Next's PLE table in the rounds) on the same thread, with the GPU stopped at the
+        /// barrier.
+        case custom(work: () -> Void)
         /// Preload these keys into the free slots when there is no other work (ExpertPreload.swift).
         case preload(keys: [Int])
         /// CPU-thread work outside the passes (without touching the GPU events).
@@ -116,6 +120,8 @@ public final class ExpertStream: @unchecked Sendable {
         let kind: JobKind
         /// Prefill: `done` value that frees its ring slots (0 in decode).
         var pf: UInt64 = 0
+        /// When it was queued (uptime ns; `enqueue`): the GPU cannot signal it earlier.
+        var queuedNs: UInt64 = 0
     }
     var jobs: [Job] = []
     let jobLock = NSLock()
@@ -155,6 +161,35 @@ public final class ExpertStream: @unchecked Sendable {
     }
     public internal(set) var stats = Stats()
     let statsLock = NSLock()
+    /// The longest GPU wait for the CPU thread's answer since the last `takeLongestWaits`, for an expert job and for the
+    /// PLE rows of a round (`.custom`): per job, from the GPU's signal to its answer (the spin's end when the thread
+    /// waited for the signal, otherwise the later of its queuing and the previous answer, an upper bound; `statsLock`).
+    /// The GPU's waits for the reads ahead (`readyEvent`) are measured by `pf`. macOS stops a command buffer whose wait
+    /// for the CPU passes ~5 s (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks
+    /// hold them to. `resetStats` does not clear them.
+    var longestExpertNs: UInt64 = 0, longestPleNs: UInt64 = 0
+    /// When the CPU thread last answered `event` (its own).
+    var lastAnswerNs: UInt64 = 0
+    package static let answerBudgetMs = 1000.0
+
+    /// The longest GPU waits for the CPU (ms), by what the GPU waited for.
+    package struct GPUWaits {
+        /// An expert job's answer (`event`), the PLE rows of a round (`event`) and a read ahead (`readyEvent`).
+        package var experts = 0.0, ple = 0.0, ahead = 0.0
+        package var longest: Double { max(experts, ple, ahead) }
+    }
+
+    /// The longest GPU waits for the CPU since the last call, and starts over.
+    package func takeLongestWaits() -> GPUWaits {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        let w = GPUWaits(
+            experts: Double(longestExpertNs) / 1e6, ple: Double(longestPleNs) / 1e6,
+            ahead: Double(pf.takeLongestWaitNs()) / 1e6)
+        longestExpertNs = 0
+        longestPleNs = 0
+        return w
+    }
     var prefetchedKeys = Set<Int>()
     /// Top-k of each row in the wide read into pass-through buffers (0 = the previous read-ahead into the cache;
     /// ExpertWide.swift).
@@ -195,8 +230,8 @@ public final class ExpertStream: @unchecked Sendable {
     let fullLayers: UnsafeMutablePointer<UInt8>
 
     let bulkQueue = DispatchQueue(label: "expert.bulk", qos: .userInteractive, attributes: .concurrent)
-    /// Jobs ahead (`bulk` and `custom` with `ahead`) in flight; signals `readyEvent` in order.
-    lazy var pf = PfTracker(event: readyEvent)
+    /// Jobs ahead (`bulk`) in flight; signals `readyEvent` in order.
+    let pf: PfTracker
 
     /// Cache slots lent to the prefill ring (returned at the first decode job) and the maximum.
     var borrowed: [Int32] = []
@@ -357,8 +392,11 @@ public final class ExpertStream: @unchecked Sendable {
         event.signaledValue = 0
         readyEvent = ctx.device.makeSharedEvent()!
         readyEvent.signaledValue = 0
+        pf = PfTracker(event: readyEvent)
         doneEvent = ctx.device.makeSharedEvent()!
         doneEvent.signaledValue = 0
+        arriveEvent = ctx.device.makeSharedEvent()!
+        arriveEvent.signaledValue = 0
         // The pass-through area goes in the first Z slots and the cache in the ones above.
         ringFree = (0..<Int32(Z)).reversed()
         lastPfValue = [UInt64](repeating: 0, count: numLayers)

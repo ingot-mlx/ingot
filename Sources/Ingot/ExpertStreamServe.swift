@@ -41,14 +41,11 @@ extension ExpertStream {
                 pf.waitPending(atMost: 0)
                 continue
             }
-            if case .custom(let work, true) = job.kind {
-                pf.register(job.pf)
-                work()
-                pf.complete(job.pf)
-                continue
-            }
             // Everything else (decode, prefill without read-ahead) runs with the prefill reads already finished.
             pf.waitPending(atMost: 0)
+            // The wait for this answer starts at the GPU's signal: the spin's end when the thread got here first,
+            // otherwise no later than this job's queuing or the previous answer (an upper bound).
+            let spun = event.signaledValue < job.value
             while event.signaledValue < job.value {}  // spin: ~64 µs per layer versus ~100 with wait
             let m0 = traceOn ? mach_absolute_time() : 0
             let t0 = DispatchTime.now().uptimeNanoseconds
@@ -68,6 +65,16 @@ extension ExpertStream {
             }
             statsLock.unlock()
             event.signaledValue = job.value + 1
+            let ta = DispatchTime.now().uptimeNanoseconds
+            let wait = ta - (spun ? t0 : max(job.queuedNs, lastAnswerNs))
+            lastAnswerNs = ta
+            statsLock.lock()
+            if case .custom = job.kind {
+                longestPleNs = max(longestPleNs, wait)
+            } else {
+                longestExpertNs = max(longestExpertNs, wait)
+            }
+            statsLock.unlock()
             if let d = deferredPrefetch {
                 deferredPrefetch = nil
                 runPrefetch(d.layer, rows: d.rows, protect: d.protect)
@@ -107,7 +114,7 @@ extension ExpertStream {
             next = nx
         case .prefillInds(let inds, let rows):
             needed = uniqueExperts(inds, count: rows * topk)
-        case .custom(let work, _):
+        case .custom(let work):
             work()
             return
         case .bulk, .preload, .sync:

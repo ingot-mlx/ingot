@@ -40,7 +40,7 @@ import Metal
                 format: "  pieces %@ P=%d %-22@ %7.3f ms  %7.1f MB  %6.1f GB/s", label, P, name as NSString, t,
                 Double(bytes) / 1e6, bytes > 0 ? Double(bytes) / (t * 1e6) : 0))
     }
-    let full = try gpu { _ = try m.encodeVerify($0, rows: 1, drafter: nil) }
+    let full = try gpu { _ = try m.encodeVerify($0, rows: 1, drafter: nil, tokensOnCPU: true) }
     line("round(B=1)", full, m.weightBytes)
     var sum = 0.0
     let attn = m.layers.compactMap { l -> AttentionLayer? in if case .attn(let a) = l.mixer { a } else { nil } }
@@ -119,19 +119,19 @@ import Metal
     let P = m.P
     let a = try gpu { try dr.encodeContext($0, rows: 8, nvalid: 4, pos0: P - 4) }
     let b = try gpu { try dr.encodeBlock($0, P: P, embed: m.embed, lmHead: m.lmHead, vtok: m.tok) }
-    let c = try gpu { try m.encodeVerify($0, rows: 8, drafter: dr) }
-    let d = try gpu { try m.encodeVerify($0, rows: 1, drafter: nil) }
+    let c = try gpu { try m.encodeVerify($0, rows: 8, drafter: dr, tokensOnCPU: true) }
+    let d = try gpu { try m.encodeVerify($0, rows: 1, drafter: nil, tokensOnCPU: true) }
     let all = try gpu { e in
         try dr.encodeContext(e, rows: 8, nvalid: 4, pos0: P - 4)
         try dr.encodeBlock(e, P: P, embed: m.embed, lmHead: m.lmHead, vtok: m.tok)
-        try m.encodeVerify(e, rows: 8, drafter: dr)
+        try m.encodeVerify(e, rows: 8, drafter: dr, tokensOnCPU: false)
     }
     let tp = m.tok.contents().bindMemory(to: UInt32.self, capacity: 8)
     // Fixed tokens (frequent in text) to compare configurations with roughly the same union of experts.
     let fixedToks: [UInt32] = [279, 3681, 315, 264, 1532, 11, 323, 13]
     let rnd = try gpu { e in
         for i in 0..<8 { tp[i] = fixedToks[i] }
-        try m.encodeVerify(e, rows: 8, drafter: dr)
+        try m.encodeVerify(e, rows: 8, drafter: dr, tokensOnCPU: true)
     }
     let nl = m.layers.count,
         na = m.layers.filter { if case .attn = $0.mixer { return true } else { return false } }.count
@@ -199,7 +199,8 @@ import Metal
     for na in [1, 8] {
         m.nacc = na
         let t = try gpu { e in
-            for i in 0..<8 { tp[i] = UInt32.random(in: 0..<200000) }; try m.encodeVerify(e, rows: 8, drafter: dr)
+            for i in 0..<8 { tp[i] = UInt32.random(in: 0..<200000) }
+            try m.encodeVerify(e, rows: 8, drafter: dr, tokensOnCPU: true)
         }
         print(String(format: "profile: verification with nacc = %d: %.2f ms", na, t))
     }
@@ -257,16 +258,16 @@ import Metal
         }
     }
     var verify: [Int: (gpu: Double, wall: Double)] = [:]
-    for B in [1, 2, 4, 8] { verify[B] = try time { try m.encodeVerify($0, rows: B, drafter: nil) } }
+    for B in [1, 2, 4, 8] { verify[B] = try time { try m.encodeVerify($0, rows: B, drafter: nil, tokensOnCPU: true) } }
     let withState = try time { e in
-        try m.encodeVerify(e, rows: 1, drafter: nil); try statePass(e)
+        try m.encodeVerify(e, rows: 1, drafter: nil, tokensOnCPU: true); try statePass(e)
     }
     let alone = try time(statePass)
     let st = (gpu: withState.gpu - verify[1]!.gpu, wall: withState.wall - verify[1]!.wall)
     var sim: [Int: (gpu: Double, wall: Double)] = [1: verify[1]!]
     for N in [2, 4, 8] {
         sim[N] = try time { e in
-            try m.encodeVerify(e, rows: N, drafter: nil)
+            try m.encodeVerify(e, rows: N, drafter: nil, tokensOnCPU: true)
             for _ in 1..<N { try statePass(e) }
         }
     }

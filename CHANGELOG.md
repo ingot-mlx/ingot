@@ -40,6 +40,12 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 - Vision tower scratch: a tower whose output is wider than its MLP and merger (a toy's) overflowed a buffer on images
   of more than 4096 patches. Real checkpoints were not affected.
+- `ingot serve` with experts on the SSD (Qwen4) no longer answers HTTP 500 with `kIOGPUCommandBufferCallbackErrorTimeout`
+  when the SSD is busy: the GPU waited for a prompt's PLE rows, read from the SSD ahead of the first layers' experts,
+  and macOS ends a command buffer whose wait for the CPU passes ~5 s. The prefill's rows are now read before the command
+  buffer is committed (chained decode rounds, whose tokens come from the GPU, still have the GPU wait for theirs). Each
+  request's log has a new line, `longest GPU wait for the CPU`, split into expert answers, PLE rows and reads ahead, and
+  `ingot-dev gen --check` fails when it passes 1 s.
 
 ## [0.2.0] - 2026-12-06
 
