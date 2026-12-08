@@ -50,8 +50,16 @@ public final class VisionTower {
     let mNw, mNb, mFc1W, mFc1B, mFc2W, mFc2B: MTLBuffer
     /// Bytes of the weights on the GPU (the memory plan counts them).
     public let weightBytes: Int
-    /// Which half inputs are compensated (high + low halves): measured in the 2026-12 vision log.
-    public struct Precision: Sendable { public var matmuls = true, qk = true, pv = false; public init() {} }
+    /// Which half inputs are compensated (high + low halves): measured in the 2026-12 vision log. Images of up to
+    /// `compensatedMaxPatches` patches (1 MP) compensate the matmuls and q·k; larger ones neither: there attention, whose
+    /// compensated q·k costs three times its products, is most of the tower's time (1.6K patches: 13 %, 3K: 25 %,
+    /// 5K: 52 %, 16K: 82 %), and the uncompensated tower keeps the next-token KL against the fp32 reference below
+    /// mlx-vlm bf16's on every large image of the 16-image set (small images lose more: one compensated regime there).
+    public struct Precision: Sendable {
+        public var matmuls = true, qk = true, pv = false
+        public var compensatedMaxPatches = 4096
+        public init() {}
+    }
     public var precision = Precision()
 
     /// Tensors of the tower in a checkpoint (`model.visual.` as HF ships it, or `vision_tower.` as mlx-vlm).
@@ -111,7 +119,7 @@ public final class VisionTower {
         mFc2B = try t("merger.linear_fc2.bias", [c.outHidden])
         weightBytes = bytes
         precondition(D % 64 == 0 && M % 64 == 0 && c.outHidden % 64 == 0 && c.patchRow % 64 == 0)
-        precondition(c.headDim <= 96 && c.headDim % 2 == 0, "vision heads up to 96 dimensions")
+        precondition(c.headDim <= Self.headPad && c.headDim % 2 == 0, "vision heads up to \(Self.headPad) dimensions")
     }
 
     /// Bytes of the output rows (fp32) of an image of `pixels` pixels: what the engine keeps per image (`towerRows`).
@@ -123,8 +131,10 @@ public final class VisionTower {
     public static func scratchBytes(_ c: VisionConfig, patches n: Int) -> Int {
         let np = (n + 255) / 256 * 256, CH = chunkRows, D = c.hidden, H = c.heads
         let big = max(c.intermediatePad, c.mergedHidden)
-        // Inputs (half, high and low), h, y, xn, q|k (high and low) and v, ao, hi, the output and the tables.
-        return np * c.patchRow * 4 + np * D * 4 + CH * max(3 * D, big) * 4 + np * D * 4 + H * np * 96 * 10
+        // Inputs (half, high and low), h, y (the widest matmul output of a chunk), xn, q|k (high and low) and v, ao, hi,
+        // the output and the tables.
+        return np * c.patchRow * 4 + np * D * 4 + CH * max(3 * D, big, c.outHidden) * 4 + np * D * 4 + H * np * headPad
+            * 10
             + np * D * 4 + CH * big * 4 + np / 4 * c.outHidden * 4 + np * (32 + 36 * 4)
     }
 
@@ -187,12 +197,18 @@ public final class VisionTower {
     /// Rows per matmul chunk: the matmuls, the MLP and the merger go through the rows in chunks (their work is
     /// that of one chunk); LayerNorm, positions and attention take every row at once.
     public static let chunkRows = 4096
+    /// Attention head dimension as the kernels lay it out (VT_HDP in zv_vision.metal): the real one (72) padded with
+    /// zeros to a multiple of 16, the matrix fragments' width.
+    public static let headPad = 80
+    /// Simdgroups of 16 queries per attention threadgroup (VT_ASG in zv_vision.metal); np is a multiple of 256.
+    static let attnSimdgroups = 8
 
     /// Output rows of the language model for one image: [tokens, outHidden] fp32, and the GPU time in ms.
     public func encode(_ img: PreparedImage) throws -> (rows: [Float], gpuMs: Double) {
         // Compensated inputs (each half input as high + low, the matmul twice) in the matmuls and in q·k: 10-15 times
         // less error against the fp32 tower for twice the matmul time (P·V adds little).
-        let cg = precision.matmuls, cqk = precision.qk, cpv = precision.pv
+        let small = img.grid.h * img.grid.w <= precision.compensatedMaxPatches  // an image: one attention segment
+        let cg = precision.matmuls && small, cqk = precision.qk && small, cpv = precision.pv
         let c = cfg
         let g = img.grid
         precondition(g.t == 1, "one frame per call")
@@ -214,9 +230,10 @@ public final class VisionTower {
         let bang = ctx.buffer(ropeTable(h: g.h, w: g.w))
         // Scratch (`scratchBytes`).
         let h = ctx.buffer(length: np * D * 4)
-        let y = ctx.buffer(length: CH * max(3 * D, Ip, M) * 4)
+        // The widest matmul output of a chunk: qkv (3·D), the MLP (Ip), the merger (M, then O; a toy's O can be the widest).
+        let y = ctx.buffer(length: CH * max(3 * D, Ip, M, O) * 4)
         let xn = ctx.buffer(length: gx * np * D * 2)
-        let qkN = H * np * 96, qb = ctx.buffer(length: (cqk ? 2 : 1) * qkN * 2)
+        let qkN = H * np * Self.headPad, qb = ctx.buffer(length: (cqk ? 2 : 1) * qkN * 2)
         let kb = ctx.buffer(length: (cqk ? 2 : 1) * qkN * 2), vb = ctx.buffer(length: qkN * 2)
         let ao = ctx.buffer(length: gx * np * D * 2)
         let hiN = CH * max(Ip, M), hi = ctx.buffer(length: gx * hiN * 2)
@@ -296,8 +313,8 @@ public final class VisionTower {
                     for (i, bf) in [y, blk.qkvB, bang, qb, kb, vb].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
                     e.setBytes(&rp, length: MemoryLayout.size(ofValue: rp), index: 6)
                     e.dispatchThreads(
-                        MTLSize(width: 96, height: rows, depth: 3 * H),
-                        threadsPerThreadgroup: MTLSize(width: 96, height: 2, depth: 1))
+                        MTLSize(width: Self.headPad, height: rows, depth: 3 * H),
+                        threadsPerThreadgroup: MTLSize(width: Self.headPad, height: 2, depth: 1))
                     e.memoryBarrier(scope: .buffers)
                 }
                 var ap = (
@@ -308,8 +325,8 @@ public final class VisionTower {
                 for (i, bf) in [qb, kb, vb, ao].enumerated() { e.setBuffer(bf, offset: 0, index: i) }
                 e.setBytes(&ap, length: MemoryLayout.size(ofValue: ap), index: 4)
                 e.dispatchThreadgroups(
-                    MTLSize(width: np / 64, height: H, depth: 1),
-                    threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                    MTLSize(width: np / (16 * Self.attnSimdgroups), height: H, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 32 * Self.attnSimdgroups, height: 1, depth: 1))
                 e.memoryBarrier(scope: .buffers)
                 for (r0, rows) in chunks {
                     try gemm(e, x: ao, lo: np * D, r0: r0, w: blk.projW, rows: rows, N: D, K: D)

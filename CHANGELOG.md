@@ -28,6 +28,19 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   --kl --cases …` gives the next-token KL against the fp32 reference with images; `--ref-tower` feeds the reference's
   own tower rows, leaving the language model's share.
 
+### Changed
+
+- The vision tower is up to 3.9 times faster on large images (on an M6: 4 MP 23.4 → 6.0 s, 1.7 MP 4.8 → 1.6 s, 0.4 MP
+  unchanged at 0.52 s). Its attention reads each key block once per 128 queries and pads the head to 80 instead of 96
+  (both bit-identical), and the matmuls and q·k are compensated (high and low halves) only in images of up to 1 MP:
+  past that the uncompensated tower keeps the next-token KL with images below mlx-vlm bf16's against the fp32
+  reference. Images of up to 1 MP give the same rows as before.
+
+### Fixed
+
+- Vision tower scratch: a tower whose output is wider than its MLP and merger (a toy's) overflowed a buffer on images
+  of more than 4096 patches. Real checkpoints were not affected.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
