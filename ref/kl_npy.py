@@ -21,23 +21,34 @@ def logp(v):
     return v - (np.log(np.exp(v - m).sum(axis=-1, keepdims=True)) + m)
 
 
+def rows(s):
+    """--at: P[,P…] as ints; a bad item is a usage error."""
+    out = []
+    for x in s.split(","):
+        if x:
+            try:
+                out.append(int(x))
+            except ValueError:
+                raise argparse.ArgumentTypeError(f"{x} is not a row")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gen", required=True)
     ap.add_argument("--prompt", default="512")
-    ap.add_argument("--at", default="", help="rows whose KL is also printed, P[,P…]")
+    ap.add_argument("--at", type=rows, default=[], help="rows whose KL is also printed, P[,P…]")
     a = ap.parse_args()
     base = os.path.join(HERE, "out", a.gen, a.prompt)
     p, q = logp(np.load(base + "_logits_f32.npy")), logp(np.load(base + "_logits.npy"))
     # qwen4_vision_ref.py's ref mode keeps the greedy's rows (n), its logits mode the n + 1 forced ones.
     p, q = p[:len(q)], q[:len(p)]
     kls = np.where(p > -30, np.exp(p) * (p - q), 0).sum(axis=-1)
-    at = [int(x) for x in a.at.split(",") if x]
-    if any(not 0 <= r < len(kls) for r in at):
+    if any(not 0 <= r < len(kls) for r in a.at):
         ap.error(f"--at: rows 0…{len(kls) - 1}")
     print(f"{a.prompt}: KL(mlx-lm fp32 ‖ mlx-lm bf16) mean over {len(kls)} positions {kls.mean():.5f}, "
           f"median {np.median(kls):.5f}, max {kls.max():.4f}")
-    for r in at:
+    for r in a.at:
         print(f"KL at {r}: {kls[r]:.4f}")
 
 

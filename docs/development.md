@@ -151,6 +151,25 @@ references):
   layers 12 (exchanged gap 0.0094) and 21 (0.0049), no differing layer beyond bf16's error. The KL of 0.4 and 1.5
   reported there earlier came from `ref/out/gen-qwen4` references written on an older Qwen4 checkpoint
   (mlx-community's 4-bit text model), not the calibrated one.
+- Flips beyond bf16's error after earlier near-ties are drift, not an ingot error: the fp32 and bf16 references
+  forced to ingot's experts in the earlier differing layers (`--force-router`) no longer differ there beyond bf16's
+  error.
+  - `chat` 55 (KL 0.123, mlx-lm bf16 0.104): near-ties at layers 6, 7 and 12, then layer 13 beyond bf16's error (gap
+    0.0977, bf16 error 0.0605, ingot's 0.0920). Forcing row 55's layers 6, 7 and 12 swaps (121, 203) at layer 6 in
+    fp32 (7 and 12 then follow by themselves) and (38, 99) at layer 12 in bf16. Layer 13 becomes a near-tie (gap
+    0.0088, bf16 error 0.0536, ingot's 0.0346; relative error ingot 1.7e-3, bf16 3.3e-3, from 4.9e-3 and 3.8e-3),
+    with no layer beyond bf16's error; ingot's KL against the forced reference 0.076, forced bf16's 0.113.
+  - `multi` 6 (KL 0.819, mlx-lm bf16 0.225): a near-tie at layer 12, then layer 13 beyond bf16's error (gap 0.0797,
+    bf16 error 0.0732, ingot's 0.0949). Forcing row 6's layer 12 swaps (239, 131) in both; layer 13 is then the same
+    (relative error ingot 2.3e-3, bf16 3.7e-3, from 4.6e-3 and 3.8e-3). The KL does not fall (1.144, forced bf16's
+    0.085): it comes from later layers, a near-tie at 20 and layer 39 beyond bf16's error, which stays with ingot's
+    experts forced in rows 1 to 6, layers 0 to 38 (gap 0.442, bf16 error 0.219, ingot's 0.644; KL 0.653, forced
+    bf16's 0.136); only the 751 prefill rows, which ingot does not capture, are left unforced. Layer 39 is left open.
+  - `chat` 35 (KL 0.001, mlx-lm bf16 0.0008): layer 22 is the first differing layer (gap 0.0467, bf16 error 0.0392,
+    ingot's 0.0539) with layers 0 to 21 the same, but every earlier row has near-tie flips. With ingot's experts
+    forced in rows 1 to 35, layers 0 to 21 (51 swaps in fp32, 90 in bf16), layer 22 is the same (relative error
+    ingot 4.6e-4, bf16 1.2e-3, from 2.2e-3 and 2.3e-3) and no layer differs beyond bf16's error; KL 0.000, forced
+    bf16's 0.0006.
 
 The scripts, in `ref/`:
 
@@ -159,7 +178,10 @@ The scripts, in `ref/`:
 - `gen_ref.py`: mlx-lm's greedy (`out/gen-<x>`), what `gen --check` compares models without a drafter against.
 - `logits_ref.py [--f32]`, `prefix_ref.py`: logits for `ingot-dev kl --ref mlx|mlx-f32|mlx-prefix`.
   `logits_ref.py --router` (and `qwen4_vision_ref.py --router`) also records each MoE layer's gate logits per row,
-  `<prompt>_router[_f32].npy` [rows, L, E], for `--router-at`.
+  `<prompt>_router[_f32].npy` [rows, L, E], for `--router-at`. `--force-router FILE` (JSON `{row: {layer: [experts]}}`,
+  rows from 1; `qwen4_vision_ref.py` in mode `logits` only) makes those rows' routers pick those experts (ingot's, from
+  the report's lines), swapping gate logits: the reference to run `--router-at` against, to tell drift from a flip
+  at its own layer.
 - `serve_check.py`: with `ingot serve` running, the same tokens as `ingot-dev gen` with the server's defaults.
 - `tok_ref.py`, `serve_ref.py`, `tool_ref.py`: vectors for the tokenizer, template and tool-call tests.
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the
