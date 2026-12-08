@@ -151,9 +151,9 @@ references):
   layers 12 (exchanged gap 0.0094) and 21 (0.0049), no differing layer beyond bf16's error. The KL of 0.4 and 1.5
   reported there earlier came from `ref/out/gen-qwen4` references written on an older Qwen4 checkpoint
   (mlx-community's 4-bit text model), not the calibrated one.
-- Flips beyond bf16's error after earlier near-ties are drift, not an ingot error: the fp32 and bf16 references
-  forced to ingot's experts in the earlier differing layers (`--force-router`) no longer differ there beyond bf16's
-  error.
+- The flips beyond bf16's error at layers 13 and 22 below come after earlier near-ties and are drift, not an ingot
+  error: the fp32 and bf16 references forced to ingot's experts in the earlier differing layers (`--force-router`) no
+  longer differ there beyond bf16's error.
   - `chat` 55 (KL 0.123, mlx-lm bf16 0.104): near-ties at layers 6, 7 and 12, then layer 13 beyond bf16's error (gap
     0.0977, bf16 error 0.0605, ingot's 0.0920). Forcing row 55's layers 6, 7 and 12 swaps (121, 203) at layer 6 in
     fp32 (7 and 12 then follow by themselves) and (38, 99) at layer 12 in bf16. Layer 13 becomes a near-tie (gap
@@ -163,13 +163,17 @@ references):
     bf16 error 0.0732, ingot's 0.0949). Forcing row 6's layer 12 swaps (239, 131) in both; layer 13 is then the same
     (relative error ingot 2.3e-3, bf16 3.7e-3, from 4.6e-3 and 3.8e-3). The KL does not fall (1.144, forced bf16's
     0.085): it comes from later layers, a near-tie at 20 and layer 39 beyond bf16's error, which stays with ingot's
-    experts forced in rows 1 to 6, layers 0 to 38 (gap 0.442, bf16 error 0.219, ingot's 0.644; KL 0.653, forced
-    bf16's 0.136); only the 751 prefill rows, which ingot does not capture, are left unforced. Layer 39 is left open.
+    experts forced in rows 1 to 6, layers 0 to 38, all then the same (gap 0.465, bf16 error 0.230, ingot's 0.649; KL
+    0.657, forced bf16's 0.132); only the 751 prefill rows, which ingot does not capture, are left unforced. Layer
+    39 is left open.
   - `chat` 35 (KL 0.001, mlx-lm bf16 0.0008): layer 22 is the first differing layer (gap 0.0467, bf16 error 0.0392,
-    ingot's 0.0539) with layers 0 to 21 the same, but every earlier row has near-tie flips. With ingot's experts
-    forced in rows 1 to 35, layers 0 to 21 (51 swaps in fp32, 90 in bf16), layer 22 is the same (relative error
-    ingot 4.6e-4, bf16 1.2e-3, from 2.2e-3 and 2.3e-3) and no layer differs beyond bf16's error; KL 0.000, forced
-    bf16's 0.0006.
+    ingot's 0.0539) with layers 0 to 21 the same, but every earlier row has flips: near-ties, and two beyond bf16's
+    error, row 11 layer 20 (gap 0.3185, bf16 error 0.2858, ingot's 0.2635) and row 18 layer 7 (gap 0.0362, bf16
+    error 0.0149, ingot's 0.1502), both drift themselves: with ingot's experts forced in the earlier layers of rows 1
+    to 11 (layers 0 to 19) and 1 to 18 (0 to 6), row 11's layer 20 is a near-tie (gap 0.0211, bf16 error 0.1571) and
+    row 18's layer 7 the same. With ingot's experts forced in rows 1 to 35, layers 0 to 21 (51 swaps in fp32, 90 in
+    bf16), layer 22 is the same (relative error ingot 4.6e-4, bf16 1.2e-3, from 2.2e-3 and 2.3e-3) and no layer
+    differs beyond bf16's error; KL 0.000, forced bf16's 0.0006.
 
 The scripts, in `ref/`:
 

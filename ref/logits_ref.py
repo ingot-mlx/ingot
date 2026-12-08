@@ -77,6 +77,16 @@ class _ForceTopK(nn.Module):
             y[..., a] = yb
             y[..., b] = ya
         swapped = f"swapped {list(zip(outs, ins))}" if outs else "already ingot's"
+        # A wanted expert tied with an unwanted one after the swap: the router's argpartition may keep either, so the
+        # wanted one goes one step above it (in y's dtype).
+        last = np.array(y.reshape(-1, y.shape[-1])[-1].astype(mx.float32))
+        rest = max(last[e] for e in range(len(last)) if e not in self.want)
+        tied = [e for e in sorted(self.want) if last[e] <= rest]
+        step = max(abs(float(rest)), 1.0) * float(mx.finfo(y.dtype).eps)
+        for e in tied:
+            y[..., e] = (mx.array(rest, dtype=y.dtype) + step).astype(y.dtype)
+        if tied:
+            swapped += f", tie broken for {tied}"
         print(f"row {self.row[0]} layer {self.layer}: {swapped}", flush=True)
         return y
 
