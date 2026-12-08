@@ -148,6 +148,7 @@ extension HybridModel {
                 }
             }
         }
+        try g.pleFetch?.finish()
         P = g.end
         nacc = 0
         return e
@@ -163,6 +164,18 @@ extension HybridModel {
         var bulk = false
         /// Flash-Next: PLE rows of each chunk, fetched before the group's command buffer is committed.
         var prows: [MTLBuffer] = []
+        var pleFetch: PLEFetch?
+    }
+
+    /// Flash-Next: the fetch of a group's PLE rows, running while the group is encoded.
+    final class PLEFetch: @unchecked Sendable {
+        let done = DispatchGroup()
+        var error: Error?
+        /// Waits for the rows (before the commit).
+        func finish() throws {
+            done.wait()
+            if let error { throw error }
+        }
     }
 
     /// A layer of a chunk of the group: what the skeleton decides.
@@ -214,20 +227,28 @@ extension HybridModel {
         }
         g.end = pc
         if let fn, let es = expertStream {
-            // The PLE rows, here before the command buffer is committed: the GPU never waits for them. Their reads grow
-            // with the group's rows and the SSD's latency (48 random 4 KiB reads per token in Qwen4's MLX form); a
-            // GPU wait for them, or for the experts queued behind them on the expert thread, passed macOS's ~5 s limit
-            // under SSD load. Every group writes its rows into the same buffers, which the previous group's chunks read
-            // at the PLE layer: first wait until the GPU is past it (its MoE there signals `done`). Without it, when no
-            // expert has to be read from the SSD (all of them cached, e.g. after `ingot serve`'s preload) the CPU gets
-            // ahead of the GPU and rewrites rows the previous group has not used yet: a wrong prefill from the third
-            // group on (32K prompts).
+            // The PLE rows, fetched while the group is encoded and waited for before its command buffer is committed
+            // (`PLEFetch.finish`): the GPU never waits for them. Their reads grow with the group's rows and the SSD's
+            // latency (48 random 4 KiB reads per token in Qwen4's MLX form); a GPU wait for them, or for the experts
+            // queued behind them on the expert thread, passed macOS's ~5 s limit under SSD load. Every group writes its
+            // rows into the same buffers, which the previous group's chunks read at the PLE layer: first wait until
+            // the GPU is past it (its MoE there signals `done`). Without it, when no expert has to be read from the SSD
+            // (all of them cached, e.g. after `ingot serve`'s preload) the CPU gets ahead of the GPU and rewrites rows
+            // the previous group has not used yet: a wrong prefill from the third group on (32K prompts).
             g.prows = Array(fn.prowPool.prefix(parts.count))
-            es.waitDone(fn.plePfDone)
-            for (c, l) in idxs.enumerated() {
-                try l.withUnsafeBufferPointer {
-                    try fn.pleRows.fetch($0.baseAddress!, count: l.count, into: g.prows[c].contents())
-                }
+            let dsts = g.prows.map { UInt(bitPattern: $0.contents()) }, lists = idxs
+            let rowsCache = fn.pleRows, after = fn.plePfDone, fetch = PLEFetch()
+            g.pleFetch = fetch
+            DispatchQueue.global(qos: .userInteractive).async(group: fetch.done) {
+                es.waitDone(after)
+                do {
+                    for (c, l) in lists.enumerated() {
+                        try l.withUnsafeBufferPointer {
+                            try rowsCache.fetch(
+                                $0.baseAddress!, count: l.count, into: UnsafeMutableRawPointer(bitPattern: dsts[c])!)
+                        }
+                    }
+                } catch { fetch.error = error }
             }
         }
         return g
