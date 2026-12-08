@@ -154,13 +154,13 @@ ci_fidelity() {
 
 # toy-qwen4-moe with images against ref/qwen4_vision_ref.py (mlx-vlm 0.8.3's preprocessing and tower, the tower in
 # fp32 on the CPU, and mlx-lm's qwen4_moe with mRoPE; its Python is CI_REF_PY_QWEN4 with mlx-vlm installed): the
-# preprocessing byte for byte, the tower's relative error per precision regime (VisionTower.Precision: q·k compensated
-# up to qkMaxPatches patches, chart and multi, ≤ VISION_TOWER_MAX_REL; uncompensated past it, document with 5084
-# patches, which also takes two matmul chunks, ≤ VISION_TOWER_MAX_REL_LARGE), and the mean KL of the next token over
-# two cases × 64 forced positions (< 0.01). The toy measures 3.9e-5 – 5.5e-5 and 2.6e-5; the real tower, 1.4e-4 –
-# 5.2e-4 compensated (chart 3.3e-4) and 7.1e-4 – 1.0e-3 uncompensated (docs/development.md).
+# preprocessing byte for byte, the tower's relative error per precision regime (VisionTower.Precision: matmuls and q·k
+# compensated up to compensatedMaxPatches patches, chart and multi, ≤ VISION_TOWER_MAX_REL; uncompensated past it,
+# document with 5084 patches, which also takes two matmul chunks, ≤ VISION_TOWER_MAX_REL_LARGE), and the mean KL of
+# the next token over two cases × 64 forced positions (< 0.01). The toy measures 3.9e-5 – 5.5e-5 and 4.2e-4; the real
+# tower, 1.4e-4 – 5.2e-4 compensated (chart 3.3e-4) and 1.7e-3 – 3.8e-3 uncompensated (docs/development.md).
 VISION_TOWER_MAX_REL=4e-4
-VISION_TOWER_MAX_REL_LARGE=4e-4
+VISION_TOWER_MAX_REL_LARGE=1e-3
 fidelity_vision() {
     local model="$TOYDIR/toy-qwen4-moe" out=ref/out/vision-toy c cases=() list="" rel cap
     "$QWEN4_REF_PY" -c 'import mlx_vlm' 2>/dev/null \

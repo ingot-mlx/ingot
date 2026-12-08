@@ -50,14 +50,14 @@ public final class VisionTower {
     let mNw, mNb, mFc1W, mFc1B, mFc2W, mFc2B: MTLBuffer
     /// Bytes of the weights on the GPU (the memory plan counts them).
     public let weightBytes: Int
-    /// Which half inputs are compensated (high + low halves): measured in the 2026-12 vision log. q·k is compensated
-    /// only in attention segments of up to `qkMaxPatches` patches: its cost is quadratic in the segment, and past
-    /// ~1 MP (4096 patches) attention becomes most of the tower's time (1.6K patches: 13 %, 3K: 25 %, 5K: 52 %,
-    /// 16K: 82 %), while compensating it there does not lower the next-token KL against the fp32 reference (16
-    /// images: the uncompensated q·k stays below mlx-vlm bf16's floor on every image past the threshold).
+    /// Which half inputs are compensated (high + low halves): measured in the 2026-12 vision log. Images of up to
+    /// `compensatedMaxPatches` patches (1 MP) compensate the matmuls and q·k; larger ones neither: there attention, whose
+    /// compensated q·k costs three times its products, is most of the tower's time (1.6K patches: 13 %, 3K: 25 %,
+    /// 5K: 52 %, 16K: 82 %), and the uncompensated tower keeps the next-token KL against the fp32 reference below
+    /// mlx-vlm bf16's on every large image of the 16-image set (small images lose more: one compensated regime there).
     public struct Precision: Sendable {
         public var matmuls = true, qk = true, pv = false
-        public var qkMaxPatches = 4096
+        public var compensatedMaxPatches = 4096
         public init() {}
     }
     public var precision = Precision()
@@ -207,8 +207,8 @@ public final class VisionTower {
     public func encode(_ img: PreparedImage) throws -> (rows: [Float], gpuMs: Double) {
         // Compensated inputs (each half input as high + low, the matmul twice) in the matmuls and in q·k: 10-15 times
         // less error against the fp32 tower for twice the matmul time (P·V adds little).
-        let cg = precision.matmuls, cpv = precision.pv
-        let cqk = precision.qk && img.grid.h * img.grid.w <= precision.qkMaxPatches  // an image: one segment
+        let small = img.grid.h * img.grid.w <= precision.compensatedMaxPatches  // an image: one attention segment
+        let cg = precision.matmuls && small, cqk = precision.qk && small, cpv = precision.pv
         let c = cfg
         let g = img.grid
         precondition(g.t == 1, "one frame per call")

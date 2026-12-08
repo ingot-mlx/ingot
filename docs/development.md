@@ -127,10 +127,11 @@ output (fp32, on the CPU: MLX's fp32 matmuls on the GPU are not exact) and the f
 ../.build/release/ingot-dev vision --kl --model <dir> --cases out/vision-qwen4/chart.json,out/vision-qwen4/multi.json
 ```
 
-The tower compensates q·k (high and low halves) only in images of up to 4096 patches (1 MP; `VisionTower.Precision`):
-past that attention is most of its time and the uncompensated q·k keeps the 16-image KL below mlx-vlm bf16's floor.
-On the real Qwen4 tower the relative error against the fp32 tower is 1.4e-4 – 5.2e-4 in the compensated regime
-(chart 3.3e-4: keep it there) and 7.1e-4 – 1.0e-3 past 1 MP (keep it ≤ 1.1e-3); CI checks both regimes on the toy.
+The tower compensates its matmuls and q·k (high and low halves) only in images of up to 4096 patches (1 MP;
+`VisionTower.Precision`): past that attention is most of its time and the uncompensated tower keeps the 16-image KL
+below mlx-vlm bf16's floor on every large image. On the real Qwen4 tower the relative error against the fp32 tower is
+1.4e-4 – 5.2e-4 in the compensated regime (chart 3.3e-4: keep it there) and 1.7e-3 – 3.8e-3 past 1 MP (keep it
+≤ 4e-3); CI checks both regimes on the toy.
 
 The scripts, in `ref/`:
 

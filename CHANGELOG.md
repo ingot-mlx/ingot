@@ -30,10 +30,11 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ### Changed
 
-- The vision tower is up to 3.1 times faster on large images (on an M6: 4 MP 23.4 → 7.5 s, 1.7 MP 4.8 → 2.3 s, 0.4 MP
+- The vision tower is up to 3.9 times faster on large images (on an M6: 4 MP 23.4 → 6.0 s, 1.7 MP 4.8 → 1.6 s, 0.4 MP
   unchanged at 0.52 s). Its attention reads each key block once per 128 queries and pads the head to 80 instead of 96
-  (both bit-identical), and q·k is compensated (high and low halves) only in images of up to 1 MP: past that the
-  uncompensated q·k keeps the next-token KL with images below mlx-vlm bf16's against the fp32 reference.
+  (both bit-identical), and the matmuls and q·k are compensated (high and low halves) only in images of up to 1 MP:
+  past that the uncompensated tower keeps the next-token KL with images below mlx-vlm bf16's against the fp32
+  reference. Images of up to 1 MP give the same rows as before.
 
 ### Fixed
 
