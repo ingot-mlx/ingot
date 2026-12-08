@@ -194,6 +194,7 @@ import Metal
     let loopback = ["127.0.0.1", "localhost", "::1"].contains(host)
     v.allowURLs = loopback || args.flags.contains("allow-image-urls")
     server.vision = v
+    eng.towerRowBytes = VisionTower.rowBytes(tw.cfg, pixels: v.prep.maxPixels)
     print(
         String(
             format: "vision: tower %.2f GB (bf16); images up to %.1f MP (--image-max-pixels; the model's own "

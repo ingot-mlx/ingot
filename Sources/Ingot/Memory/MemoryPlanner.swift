@@ -165,7 +165,8 @@ public enum MemoryPlanner {
             r.append(("vision tower (bf16 weights)", f.visionWeightBytes))
             r.append(
                 (
-                    "vision tower work (images up to \(String(format: "%.1f", Double(f.visionMaxPixels) / 1e6)) MP)",
+                    "vision tower work and kept rows (images up to "
+                        + "\(String(format: "%.1f", Double(f.visionMaxPixels) / 1e6)) MP)",
                     f.visionScratchBytes
                 ))
         }

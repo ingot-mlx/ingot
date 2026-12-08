@@ -33,8 +33,10 @@ text; the input gains images in `ingot serve`'s OpenAI chat API.
   keeps its 1D positions (verification makes it exact). Image rows only go through the prefill.
 - **Prefix cache:** the engine's ids carry each image token as a key word (high bit set, derived from the SHA-256 of
   the image's preprocessed input): a different image never matches, the same one does, in the live state, snapshots
-  and entries alike; the model reads them as the pad token. Cuts may fall inside an image: the tower runs for every
-  image the prompt still has to read.
+  and entries alike; the model reads them as the pad token. Cuts may fall inside an image (they are 64-aligned for
+  exactness, and with a short question after it there is no aligned cut past the image): the prompt still has to read
+  those images' rows, so the engine keeps the tower's output of the latest images (one image at the pixel cap, 32 MB
+  at 4 MP, counted by the plan) and reuses it by key; the tower is deterministic, so this is bit-exact.
 - **Exactness** (ADR 2): bit-exact between ingot's paths with images (batched vs chained prefill, cache hit vs miss,
   serve vs ingot-dev), goldens for a fixed image set, and the mean next-token KL against the fp32 reference below
   0.01 over ~16 images × 64 forced tokens, with the p99, the maximum, the top-1 agreement and every position over 0.1

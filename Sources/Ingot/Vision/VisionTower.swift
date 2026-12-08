@@ -114,6 +114,11 @@ public final class VisionTower {
         precondition(c.headDim <= 96 && c.headDim % 2 == 0, "vision heads up to 96 dimensions")
     }
 
+    /// Bytes of the output rows (fp32) of an image of `pixels` pixels: what the engine keeps per image (`towerRows`).
+    public static func rowBytes(_ c: VisionConfig, pixels: Int) -> Int {
+        pixels / (c.patch * c.patch * c.merge * c.merge) * c.outHidden * 4
+    }
+
     /// Scratch bytes for an image of `patches` patches (what the memory plan reserves for the pixel cap).
     public static func scratchBytes(_ c: VisionConfig, patches n: Int) -> Int {
         let np = (n + 255) / 256 * 256, CH = chunkRows, D = c.hidden, H = c.heads

@@ -34,7 +34,9 @@ import UniformTypeIdentifiers
         eng.userMarker = info.dialect.userMarker.map { info.tokenizer.encode($0).map { UInt32($0) } } ?? []
         eng.minEntryTokens = 64
         let server = ChatServer(engine: eng, info: info, modelId: "x")
-        server.vision = VisionServeOptions(directory: dir, config: tower.cfg, maxPixels: nil)
+        let v = VisionServeOptions(directory: dir, config: tower.cfg, maxPixels: nil)
+        server.vision = v
+        eng.towerRowBytes = VisionTower.rowBytes(tower.cfg, pixels: v.prep.maxPixels)  // as ingot serve
         return (eng, server)
     }
     // Images: the given one and the same one with its colors inverted (same size, other content).
@@ -54,7 +56,9 @@ import UniformTypeIdentifiers
             "messages": msgs, "chat_template_kwargs": ["enable_thinking": false], "temperature": 0,
         ])
     }
-    struct Out { var tokens: [UInt32]; var fp: String; var cached: Int; var source: String; var n: Int }
+    struct Out {
+        var tokens: [UInt32]; var fp: String; var cached: Int; var source: String; var n: Int; var reused = 0
+    }
     func run(_ eng: InferenceEngine, _ ids: [UInt32], _ images: [InferenceEngine.EngineImage], max: Int) throws -> Out {
         var fp = ""
         eng.onPromptLogits = { row in fp = rowFingerprint(m, row: row) }
@@ -63,7 +67,9 @@ import UniformTypeIdentifiers
             prompt: ids, maxTokens: max, sampling: SamplingParams(temperature: 0),
             stopTokens: Set(info.eosIds.map { UInt32($0) }))
         eng.onPromptLogits = nil
-        return Out(tokens: r.stats.tokens, fp: fp, cached: r.cachedTokens, source: r.cacheSource, n: ids.count)
+        return Out(
+            tokens: r.stats.tokens, fp: fp, cached: r.cachedTokens, source: r.cacheSource, n: ids.count,
+            reused: r.visionReused)
     }
     func run(_ eng: InferenceEngine, _ server: ChatServer, _ msgs: [[String: Any]]) throws -> Out {
         let p = try server.prepared(body: try body(msgs))
@@ -116,6 +122,9 @@ import UniformTypeIdentifiers
     check(
         hit.cached >= span.upperBound - 64,
         "resumed at \(hit.cached) (\(hit.source)), past the image's start \(span.lowerBound)")
+    if hit.cached < span.upperBound {
+        check(hit.reused == 1, "resumed inside the image: its kept rows, without the tower")
+    }
     check(hit.tokens == cold.tokens && hit.fp == cold.fp, "tokens and prompt logits = fresh engine")
 
     // 3. Another image of the same size: no hit past its first token.

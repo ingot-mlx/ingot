@@ -201,6 +201,12 @@ extension ChatServer {
                     st.tokensPerRound, st.rounds > 0 ? st.decodeSeconds * 1e3 / Double(st.rounds) : 0, finish,
                     job.sampling.logDescription,
                     calls == 0 ? "" : ", \(calls) tool calls", Date().timeIntervalSince(t0)))
+            if r.visionImages > 0 {
+                log(
+                    String(
+                        format: "[%@]   vision: %d images in %.2f s (%d from kept rows, without the tower)", job.id,
+                        r.visionImages, r.visionSeconds, r.visionReused))
+            }
             if st.copyRounds > 0 || st.deferred > 0 {
                 log(String(format: "[%@]   %@; index %.1f ms", job.id, st.copySummary, r.copyIndexMs))
             }

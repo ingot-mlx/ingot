@@ -118,7 +118,13 @@ public final class InferenceEngine {
     /// position in the prompt (whose image tokens are key words, ImageKey) and its preprocessed input. The tower runs
     /// only for the images the prompt still has to read (not those already in the live state, a snapshot or an
     /// entry).
-    public var vision: VisionTower?
+    public var vision: VisionTower? { didSet { towerRows = [] } }
+    /// The tower's rows of the latest images, newest last. The prefix cache cuts at multiples of 64 and an image rarely
+    /// ends on one, so a prompt that sends an image again (another question, an agent's next turn) often resumes
+    /// inside it: its rows come from here instead of running the tower again (it is deterministic: the same rows). Up
+    /// to `towerRowBytes` (the memory plan counts the rows of one image at the pixel cap; 0: no reuse).
+    var towerRows: [(key: [UInt8], rows: [Float])] = []
+    public var towerRowBytes = 0
     public var pendingImages: [EngineImage] = []
     public struct EngineImage: Sendable {
         public var prompt: PromptImage
@@ -173,7 +179,8 @@ public final class InferenceEngine {
         /// ms spent updating the context-copy index before decoding.
         public var copyIndexMs = 0.0
         /// The vision tower's time (included in `prefillSeconds`) and the images it encoded (those not in the cache).
-        public var visionSeconds = 0.0, visionImages = 0
+        /// Tower time and images read by this prompt's prefill; `visionReused` of them took kept rows (`towerRows`).
+        public var visionSeconds = 0.0, visionImages = 0, visionReused = 0
         /// ingot serve batching: decoding stopped to go on in the joint rounds (not finished).
         var yielded = false
         /// Length of the live state that went back to the common prefix with the prompt (`cacheSource` "live").
@@ -413,7 +420,11 @@ public final class InferenceEngine {
             if !need.isEmpty, let tw = vision {
                 let tv = DispatchTime.now().uptimeNanoseconds
                 var items: [(image: PromptImage, rows: [Float])] = []
-                for im in need { items.append((im.prompt, try tw.encode(im.image).rows)) }
+                for im in need {
+                    let (rows, kept) = try keptOrEncoded(tw, im)
+                    items.append((im.prompt, rows))
+                    if kept { res.visionReused += 1 }
+                }
                 m.attachImageRows(prompt: n, items)
                 res.visionSeconds = Double(DispatchTime.now().uptimeNanoseconds - tv) / 1e9
                 res.visionImages = need.count
@@ -641,5 +652,22 @@ extension HybridModel {
         P = tokens.count
         nacc = 0
         flashSetHistory(tokens, before: tokens.count)
+    }
+}
+
+extension InferenceEngine {
+    /// An image's tower rows: the kept ones when the same image (key) was encoded lately, else the tower's, kept.
+    func keptOrEncoded(_ tw: VisionTower, _ im: EngineImage) throws -> (rows: [Float], kept: Bool) {
+        let key = im.prompt.key
+        if !key.isEmpty, let i = towerRows.firstIndex(where: { $0.key == key }) {
+            let hit = towerRows.remove(at: i)
+            towerRows.append(hit)
+            return (hit.rows, true)
+        }
+        let rows = try tw.encode(im.image).rows
+        guard !key.isEmpty, rows.count * 4 <= towerRowBytes else { return (rows, false) }
+        towerRows.append((key, rows))
+        while towerRows.reduce(0, { $0 + $1.rows.count * 4 }) > towerRowBytes { towerRows.removeFirst() }
+        return (rows, false)
     }
 }
