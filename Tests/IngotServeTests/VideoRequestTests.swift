@@ -64,4 +64,17 @@ struct VideoRequestTests {
                 ids: ids, images: [im], videos: [], imagePad: 248_056, videoPad: 248_057, merge: 2)
         }
     }
+
+    /// A file AVFoundation cannot open is a 400 that names the video, not the server's temporary file.
+    @Test func undecodableVideoIs400() throws {
+        let part = VideoPart(url: "data:video/mp4;base64,AAAA", frames: nil, fps: nil)
+        do {
+            _ = try ChatServer.loadVideos([part], VideoServeOptions(), allowURLs: false) { _ in }
+            Issue.record("no error")
+        } catch let e as APIError {
+            #expect(e.code == 400)
+            #expect(e.message.hasPrefix("video 1: cannot decode the video"))
+            #expect(!e.message.contains("file:") && !e.message.contains("ingot-"))
+        }
+    }
 }

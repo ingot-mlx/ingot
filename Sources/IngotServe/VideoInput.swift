@@ -126,7 +126,9 @@ extension ChatServer {
                 try data.write(to: file)
                 defer { try? FileManager.default.removeItem(at: file) }
                 let d: VideoDecode.Decoded
-                do { d = try VideoDecode.decode(file, cfg) } catch { throw APIError(400, "\(tag): \(error)") }
+                do { d = try VideoDecode.decode(file, cfg) } catch {
+                    throw APIError(400, "\(tag): \(Self.decodeMessage(error))")
+                }
                 (frames, times) = (d.frames, d.times)
             }
             let p: PreparedVideo
@@ -148,6 +150,15 @@ extension ChatServer {
             }
             return p
         }
+    }
+
+    /// A decoder error as a client reads it: AVFoundation's description and reason (not the NSError dump, which names
+    /// the server's temporary file).
+    static func decodeMessage(_ error: Error) -> String {
+        if error is ImagePrepError { return "\(error)" }
+        let e = error as NSError
+        let reason = e.localizedFailureReason.map { " (\($0))" } ?? ""
+        return "cannot decode the video: \(e.localizedDescription)\(reason)"
     }
 
     /// The rendered prompt with each video's placeholder (vision_start, one video pad, vision_end, as the template
