@@ -29,7 +29,7 @@ def rows(s):
             try:
                 out.append(int(x))
             except ValueError:
-                raise argparse.ArgumentTypeError(f"{x} is not a row")
+                raise argparse.ArgumentTypeError(f"{x} is not a row") from None
     return out
 
 
