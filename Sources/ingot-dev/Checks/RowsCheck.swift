@@ -84,7 +84,7 @@ enum RowsSteps {
         guard let cb = m.ctx.queue.makeCommandBuffer(), let e = cb.makeComputeCommandEncoder() else {
             throw SafetensorsError.io("cb")
         }
-        try m.encodeVerify(e, rows: toks.count, drafter: nil, cb: cb).endEncoding()
+        try m.encodeVerify(e, rows: toks.count, drafter: nil, cb: cb, tokensOnCPU: true).endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
         if let err = cb.error { throw err }

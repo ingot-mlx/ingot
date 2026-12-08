@@ -13,7 +13,7 @@ extension HybridModel {
         guard let cb = ctx.queue.makeCommandBuffer(), let e = cb.makeComputeCommandEncoder() else {
             throw SafetensorsError.io("cb")
         }
-        try encodeVerify(e, rows: 1, drafter: nil, cb: cb).endEncoding()
+        try encodeVerify(e, rows: 1, drafter: nil, cb: cb, tokensOnCPU: true).endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
         if let err = cb.error { throw err }
@@ -53,7 +53,7 @@ extension HybridModel {
     @discardableResult
     public func encodeVerify(
         _ e0: MTLComputeCommandEncoder, rows B: Int, drafter: DFlash2Drafter?, state: MTLBuffer? = nil,
-        posBound: Int? = nil, rowLimit: Bool = false, cb: MTLCommandBuffer? = nil, tokensOnCPU: Bool = true
+        posBound: Int? = nil, rowLimit: Bool = false, cb: MTLCommandBuffer? = nil, tokensOnCPU: Bool
     ) throws -> MTLComputeCommandEncoder {
         precondition(!rowLimit || state != nil)
         precondition(

@@ -306,7 +306,7 @@ extension HybridModel {
         guard let cb = ctx.queue.makeCommandBuffer(), let e0 = cb.makeComputeCommandEncoder() else {
             throw SafetensorsError.io("cb")
         }
-        let e = try encodeVerify(e0, rows: k, drafter: dr, cb: cb)
+        let e = try encodeVerify(e0, rows: k, drafter: dr, cb: cb, tokensOnCPU: true)
         if let dr { try dr.encodeContext(e, rows: k, nvalid: k, pos0: p0) }
         e.endEncoding()
         cb.commit()
