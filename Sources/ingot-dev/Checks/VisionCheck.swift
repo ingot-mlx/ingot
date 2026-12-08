@@ -132,21 +132,27 @@ import UniformTypeIdentifiers
     let reply = info.tokenizer.decode(t1.tokens.filter { !info.eosIds.contains(Int($0)) }.map { Int($0) })
     let t2msgs = a + [["role": "assistant", "content": reply], user(png2, "And this one?")]
     let t2 = try run(eng, server, t2msgs)
-    // The template rewrites the reply (no thinking), so turn 2 resumes from the snapshot at turn 1's generation
-    // start, a cut not aligned to 64: the reference is a fresh engine split at the same point (prefixcache's step 5;
-    // the chunked GDN rounds differently from reading the whole prompt).
+    // Turn 2 resumes either from the live state turn 1 left (its reply decoded token by token, when the template
+    // keeps the reply as generated) or from the snapshot at turn 1's generation start (when it rewrites it), a cut not
+    // aligned to 64. Neither is bit-identical to reading the whole prompt (decode and the chunked GDN round
+    // differently from prefill; prefixcache's step 5), so the reference builds the same state in a fresh engine: turn 1
+    // replayed, or a split at the same point.
     let p2 = try server.prepared(body: try body(t2msgs))
     let k = t2.cached
     fresh.clear(); fresh.clearPrefixCache()
-    _ = try run(
-        fresh, Array(p2.ids[..<(k + 1)]), p2.images.filter { $0.prompt.start + $0.prompt.tokens <= k + 1 }, max: 1)
-    fresh.forgetLiveOnly()
+    if t2.source == "live" {
+        _ = try run(fresh, fserver, a)
+    } else {
+        _ = try run(
+            fresh, Array(p2.ids[..<(k + 1)]), p2.images.filter { $0.prompt.start + $0.prompt.tokens <= k + 1 }, max: 1)
+        fresh.forgetLiveOnly()
+    }
     let t2cold = try run(fresh, p2.ids, p2.images, max: n)
     check(
         k >= img.prompt.start + img.prompt.tokens && t2.source != "none",
         "resumed at \(k) (\(t2.source)) of \(t2.n), past turn 1's image (turn 1: \(t1.n) tokens)")
     check(t2cold.cached == k, "the reference resumed at the same point (\(t2cold.cached), \(t2cold.source))")
-    check(t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine split there")
+    check(t2.tokens == t2cold.tokens && t2.fp == t2cold.fp, "tokens and prompt logits = fresh engine with the same state")
 
     // 5. With and without the drafter.
     if dr != nil {
