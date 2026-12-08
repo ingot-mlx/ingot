@@ -95,6 +95,7 @@
   --prompt  [value]
   --prompts  [value]
   --ref  [value]
+  --ref-tower  [flag]
   --reps  [value]
   --root  [value]
   --round-trace  [value]

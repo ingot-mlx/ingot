@@ -214,12 +214,13 @@ import IngotServe
     }
 }
 
-/// ingot-dev vision --kl --model DIR --cases a.json,b.json[,…] [--n 64]: KL(reference ‖ ingot) of the next token with
+/// ingot-dev vision --kl --model DIR --cases a.json,b.json[,…] [--n 64] [--ref-tower]: KL(reference ‖ ingot) of the next token with
 /// images, as `kl --ref mlx-f32` does for text: the prompt read by the prefill with the tower's rows, then the
 /// reference's greedy tokens forced one by one. Reference: qwen4_vision_ref.py logits --f32 (tower fp32 on the CPU,
 /// language model fp32) over its own greedy (`<case>_gen_f32.json`) into `<case>_logits_f32.npy`. Prints each case
 /// and the whole set: mean, p99, max, top-1 agreement, and every position over 0.1 with the reference's top-1 − top-2
-/// margin there (a small margin is a tie, not an error).
+/// margin there (a small margin is a tie, not an error). --ref-tower feeds the reference's own fp32 tower rows
+/// (`<case>_img<i>_tower_f32.npy`) instead of ingot's tower: what is left is the language model's share.
 @MainActor func cmdVisionKL() throws {
     let model = try args.required("model", modelHelp)
     let cases = try args.required("cases", "--cases ref/out/vision-<x>/<case>.json,…").split(separator: ",").map(
@@ -258,7 +259,7 @@ import IngotServe
         if let v = o["min_pixels"] as? Int { prep.minPixels = v }
         if let v = o["max_pixels"] as? Int { prep.maxPixels = v }
         var places: [PromptImage] = [], items: [(image: PromptImage, rows: [Float])] = []
-        for im in try field(o, "images", as: [[String: Any]].self) {
+        for (i, im) in (try field(o, "images", as: [[String: Any]].self)).enumerated() {
             let path = try field(im, "path", as: String.self)
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
             let p = try ImagePrep.prepare(try ImagePrep.decode(try Data(contentsOf: url)), prep)
@@ -268,7 +269,13 @@ import IngotServe
             let want = try field(im, "tokens", as: Int.self)
             precondition(pi.tokens == want)
             places.append(pi)
-            items.append((pi, try tower.encode(p).rows))
+            if args.flags.contains("ref-tower") {
+                let rows = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_img\(i)_tower_f32.npy")).floats()
+                precondition(rows.count == want * vc.outHidden)
+                items.append((pi, rows))
+            } else {
+                items.append((pi, try tower.encode(p).rows))
+            }
         }
         let ref = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
