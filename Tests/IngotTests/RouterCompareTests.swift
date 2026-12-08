@@ -1,6 +1,5 @@
-import Testing
-
 import IngotBench
+import Testing
 
 /// The router report's verdict (ingot-dev kl/vision --kl --router-at): first layer with other experts, and whether
 /// the reference's margin there is within mlx-lm bf16's own logit error.
@@ -8,7 +7,8 @@ import IngotBench
     static let l0 = RouterLayer(experts: [0, 1], ingot: [4, 3, 1, 0], f32: [4, 3, 1, 0], bf16: [4, 3, 1, 0])
 
     @Test func nearTieAtFirstDifferingLayer() throws {
-        let l1 = RouterLayer(experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 0.95, 1.0, 0])
+        let l1 = RouterLayer(
+            experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 0.95, 1.0, 0])
         let v = RouterCompare.verdict([Self.l0, l1], k: 2)
         let d = try #require(v.diff)
         #expect(d.layer == 1)
@@ -20,7 +20,8 @@ import IngotBench
     }
 
     @Test func flipBeyondBF16ErrorIsNotATie() throws {
-        let l1 = RouterLayer(experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 1, 0.98, 0])
+        let l1 = RouterLayer(
+            experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 1, 0.98, 0])
         let v = RouterCompare.verdict([Self.l0, l1], k: 2)
         let d = try #require(v.diff)
         #expect(d.layer == 1)

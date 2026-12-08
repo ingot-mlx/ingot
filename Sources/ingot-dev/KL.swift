@@ -218,7 +218,8 @@ func routerReport(
         } else {
             line += "same experts in all \(L) layers"
         }
-        line += "; ingot's router error first exceeds mlx-lm bf16's: "
+        line +=
+            "; ingot's router error first exceeds mlx-lm bf16's: "
             + (v.aboveBF16.map { "at layer \($0)" } ?? "never (after the last router)")
         print(line)
         for (l, x) in layers.enumerated() {
