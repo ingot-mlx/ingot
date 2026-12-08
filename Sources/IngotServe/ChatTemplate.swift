@@ -225,10 +225,11 @@ public struct ChatModelInfo: @unchecked Sendable {
     /// before rendering (`BPETokenizer.escapeSpecials`), so an `<|im_end|>` inside a file or a tool result is
     /// tokenized as text (like vLLM, or llama.cpp with parse_special=false for the content). Without specials in
     /// the content, the text and ids are exactly those of transformers.
-    /// `text` is the prompt without escapes.
+    /// `text` is the prompt without escapes. `rewrite` changes the rendered prompt before it is tokenized (videos:
+    /// their time markers).
     public func prompt(
         messages: [JSONValue], tools: [JSONValue]? = nil, addGenerationPrompt: Bool = true,
-        kwargs: [(String, JSONValue)] = []
+        kwargs: [(String, JSONValue)] = [], rewrite: ((String) throws -> String)? = nil
     ) throws -> (text: String, ids: [Int]) {
         func esc(_ j: JSONValue) -> JSONValue {
             switch j {
@@ -238,9 +239,10 @@ public struct ChatModelInfo: @unchecked Sendable {
             default: return j
             }
         }
-        let rendered = try template.render(
+        var rendered = try template.render(
             messages: messages.map(esc), tools: tools?.map(esc),
             addGenerationPrompt: addGenerationPrompt, kwargs: kwargs)
+        if let rewrite { rendered = try rewrite(rendered) }
         return (tokenizer.unescapeSpecials(rendered), tokenizer.encodeRendered(rendered))
     }
 }

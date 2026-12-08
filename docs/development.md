@@ -127,6 +127,19 @@ output (fp32, on the CPU: MLX's fp32 matmuls on the GPU are not exact) and the f
 ../.build/release/ingot-dev vision --kl --model <dir> --cases out/vision-qwen4/chart.json,out/vision-qwen4/multi.json
 ```
 
+Videos use the same script: a case's video part is `{"type": "video", "video": DIR_OR_LIST_OR_FILE, "fps": F}` (a
+folder of PNG frames or a list of them at F per second, the exact path; or a file, sampled by cv2 as mlx-vlm's
+load_video does). `vision_videos.py` draws the clips of `vision/videos/` (tracked, with an H.264 file) and pans over
+the public-domain photos into `out/vision-videos/`; `ingot-dev vision --case` compares each video's resized frames,
+patches and timestamps byte for byte, and `--kl` reads its groups as blocks:
+
+```sh
+.venv-qwen4/bin/python -I vision_videos.py
+.venv-qwen4/bin/python qwen4_ref.py qwen4_vision_ref.py ref --model <dir> --vision <dir>/model-vision.safetensors \
+    --case cases-vision/v-counter.json cases-vision/v-mixed.json --out out/vision-video-qwen4 --n 64 --f32
+../.build/release/ingot-dev vision --model <dir> --case out/vision-video-qwen4/v-counter.json
+```
+
 The tower compensates its matmuls and q·k (high and low halves) only in images of up to 4096 patches (1 MP;
 `VisionTower.Precision`): past that attention is most of its time and the uncompensated tower keeps the 16-image KL
 below mlx-vlm bf16's floor on every large image. On the real Qwen4 tower the relative error against the fp32 tower is
@@ -164,8 +177,9 @@ The scripts, in `ref/`:
 - `tok_ref.py`, `serve_ref.py`, `tool_ref.py`: vectors for the tokenizer, template and tool-call tests.
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the
   toy models, and the time to the first token of a second turn with `ingot serve` running.
-- `qwen4_vision_ref.py`, `vision_images.py`, `vision_photos.py`, `vision_vectors.py`: images (above); the image set
-  of `vision/` (drawn, no license) and the test vectors of `VisionPrepTests`.
+- `qwen4_vision_ref.py`, `vision_images.py`, `vision_photos.py`, `vision_videos.py`, `vision_vectors.py`: images and
+  videos (above); the image and video sets of `vision/` (drawn, no license) and the test vectors of
+  `VisionPrepTests` and `VideoPrepTests`.
 - Per-family references for pieces mlx-lm does not cover the same way (`lfm3_ref.py`, `yarn_ref.py`, `mxfp4_ref.py`,
   `flashnext/harness.py`, `qwen4_ref.py`: mlx-lm main's qwen4 with the n-gram tables read by rows from the file, …).
 

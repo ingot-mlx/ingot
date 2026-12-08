@@ -127,6 +127,12 @@ public final class VisionTower {
         pixels / (c.patch * c.patch * c.merge * c.merge) * c.outHidden * 4
     }
 
+    /// The engine's kept rows (`towerRows`): one image at the image cap or one video at the video cap (a video's
+    /// pixels are those of all its frames, two per temporal group), whichever is larger.
+    public static func keptRowBytes(_ c: VisionConfig, imagePixels: Int, videoPixels: Int) -> Int {
+        max(rowBytes(c, pixels: imagePixels), rowBytes(c, pixels: videoPixels / c.temporalPatch))
+    }
+
     /// Scratch bytes for an image of `patches` patches (what the memory plan reserves for the pixel cap).
     public static func scratchBytes(_ c: VisionConfig, patches n: Int) -> Int {
         let np = (n + 255) / 256 * 256, CH = chunkRows, D = c.hidden, H = c.heads

@@ -41,7 +41,8 @@ import mlx.nn as nn
 import numpy as np
 from mlx_lm.models.cache import make_prompt_cache
 from mlx_lm.utils import load
-from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import Qwen3VLImageProcessor
+from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import (Qwen3VLImageProcessor, Qwen3VLVideoProcessor,
+                                                         _timestamped_video_placeholder, _video_group_timestamps)
 import mlx_vlm.models.qwen3_vl.vision as qwen3_vl_vision
 from mlx_vlm.models.qwen3_vl.vision import VisionModel
 from mlx_vlm.models.qwen4_moe.config import VisionConfig
@@ -52,6 +53,8 @@ from logits_ref import record_router
 IMAGE_PAD, VIDEO_PAD = 248056, 248057  # Qwen4's; main() takes the model's own from its config.json
 EOS = {248044, 248046}
 MIN_PIXELS, MAX_PIXELS = 65536, 16777216  # preprocessor_config.json of Qwen/Qwen4-35B-A3B (and Qwen3.6)
+VIDEO_MIN_PIXELS, VIDEO_MAX_PIXELS = 4096, 25165824  # its video_preprocessor_config.json: over the whole clip
+VIDEO_WRAPPED = "<|vision_start|><|video_pad|><|vision_end|>"  # what the chat template writes for a video part
 
 
 def load_rgb(path):
@@ -73,20 +76,22 @@ def preprocess(rgb, min_pixels, max_pixels):
     return patches.astype(np.float32), thw, np.array(resized)
 
 
-def positions(ids, grids, merge=2):
-    """3 x len(ids) mRoPE positions (transformers' get_rope_index for one sequence, images only)."""
-    out, cur, i, g = [], 0, 0, iter(grids)
-    while i < len(ids):
-        if ids[i] != IMAGE_PAD:
+def positions(n, blocks, merge=2):
+    """3 x n mRoPE positions (transformers' get_rope_index for one sequence): `blocks` are the (start, (t, h, w))
+    of every vision block in prompt order, an image or one temporal group of a video (transformers splits a video's
+    grid into t rows of (1, h, w), one block per "<t seconds>" marker)."""
+    out, cur, i = [], 0, 0
+    for start, (_t, h, w) in sorted(blocks):
+        while i < start:
             out.append((cur, cur, cur)); cur += 1; i += 1
-            continue
-        t, h, w = next(g)
         lh, lw = h // merge, w // merge
         for r in range(lh):
             for c in range(lw):
                 out.append((cur, cur + r, cur + c))
         i += lh * lw
         cur += max(lh, lw)
+    while i < n:
+        out.append((cur, cur, cur)); cur += 1; i += 1
     return np.array(out, dtype=np.int64).T
 
 
@@ -165,7 +170,7 @@ def load_tower(vis_path, bits, f32):
 def build(case, model_dir):
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(model_dir)
-    msgs, imgs = [], []
+    msgs, imgs, vids = [], [], []
     for m in case["messages"]:
         c = m.get("content")
         if isinstance(c, list):
@@ -173,11 +178,20 @@ def build(case, model_dir):
             for p in c:
                 if p.get("type") == "image":
                     imgs.append(p["image"]); parts.append({"type": "image"})
+                elif p.get("type") == "video":
+                    vids.append(p); parts.append({"type": "video"})
                 else:
                     parts.append(p)
             m = dict(m, content=parts)
         msgs.append(m)
     text = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False, **case.get("kwargs", {}))
+    videos = [load_video_part(p, case) for p in vids]
+    for v in videos:
+        # One "<t.t seconds>" marker and vision block per temporal group, in the text before tokenizing (mlx-vlm's
+        # processor); one pad per block here, expanded below.
+        assert VIDEO_WRAPPED in text, "video parts and placeholders differ"
+        text = text.replace(VIDEO_WRAPPED, _timestamped_video_placeholder(
+            v["timestamps"], 1, "<|vision_start|>", "<|vision_end|>").replace("<|placeholder|>", "<|video_pad|>"), 1)
     ids = tok.encode(text, add_special_tokens=False)
     # The toys' tokenizer.json puts its added tokens on ids the padded vocabulary also uses, and the tokenizers
     # library moves them past it: back to the ids tokenizer.json gives them (no change for a real model).
@@ -186,17 +200,50 @@ def build(case, model_dir):
     ids = [remap.get(t, t) for t in ids]
     mn, mxp = case.get("min_pixels", MIN_PIXELS), case.get("max_pixels", MAX_PIXELS)
     pre = [preprocess(load_rgb(p), mn, mxp) for p in imgs]
-    # Expand each image's single pad into its token count.
-    out, k, spans = [], 0, []
+    # Expand each image's single pad into its token count, and each video group's into its own.
+    out, k, spans, vk, vg = [], 0, [], 0, 0
     for t in ids:
         if t == IMAGE_PAD:
             thw = pre[k][1]
             n = thw[0] * thw[1] * thw[2] // 4
             spans.append((len(out), n)); out += [IMAGE_PAD] * n; k += 1
+        elif t == VIDEO_PAD:
+            v = videos[vk]
+            n = v["thw"][1] * v["thw"][2] // 4
+            v["spans"].append((len(out), n)); out += [VIDEO_PAD] * n
+            vg += 1
+            if vg == v["thw"][0]:
+                vk, vg = vk + 1, 0
         else:
             out.append(t)
     assert k == len(pre), "image parts and pads differ"
-    return out, imgs, pre, spans
+    assert vk == len(videos) and vg == 0, "video groups and pads differ"
+    return out, imgs, pre, spans, videos
+
+
+def load_video_part(p, case):
+    """A video part: {"video": "clip.mp4"} sampled as mlx-vlm's load_video does (cv2; fps, min/max frames), or
+    {"video": [frame paths], "fps": F} (frames taken at F per second: the exact path, no decoder). Its frames resized
+    and patched by mlx-vlm 0.8.3's Qwen3VLVideoProcessor, and the seconds of each temporal group."""
+    from mlx_vlm.utils import load_video
+    src = p["video"]
+    if isinstance(src, str) and os.path.isdir(src):
+        src = sorted(os.path.join(src, f) for f in os.listdir(src) if f.endswith(".png"))
+    if isinstance(src, list):
+        frames = np.stack([load_rgb(f) for f in src]).transpose(0, 3, 1, 2)
+        meta, fps, indices, source_fps = None, float(p.get("fps", 2.0)), list(range(len(src))), None
+    else:
+        frames, meta = load_video(src, fps=float(p.get("fps", 2.0)), max_frames=int(p.get("max_frames", 768)))
+        fps, indices, source_fps = None, list(meta.frames_indices), float(meta.fps)
+    mn = case.get("video_min_pixels", VIDEO_MIN_PIXELS)
+    mxp = case.get("video_max_pixels", VIDEO_MAX_PIXELS)
+    proc = Qwen3VLVideoProcessor(patch_size=16, temporal_patch_size=2, merge_size=2, min_pixels=mn, max_pixels=mxp)
+    patches, thw = proc._process_one(frames)
+    from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import _resize_video_frames
+    resized = _resize_video_frames(frames, thw[1] * 16, thw[2] * 16).transpose(0, 2, 3, 1)
+    stamps = _video_group_timestamps(thw[0], 2, fps or 2.0, meta)
+    return {"src": src, "fps": fps, "source_fps": source_fps, "indices": indices, "patches": patches.astype(np.float32),
+            "thw": [int(x) for x in thw], "resized": np.ascontiguousarray(resized), "timestamps": stamps, "spans": []}
 
 
 def explicit_attention(q, k, v, scale, **_):
@@ -228,7 +275,7 @@ def run_tower(tower, patches, thw):
     return f
 
 
-def embeddings(model, tower, ids, pre, spans):
+def embeddings(model, tower, ids, pre, spans, videos=()):
     emb = model.model.embed_tokens(mx.array(ids)[None])
     feats = []
     for patches, thw, _ in pre:
@@ -236,6 +283,14 @@ def embeddings(model, tower, ids, pre, spans):
     for (s, n), f in zip(spans, feats):
         assert f.shape[0] == n
         emb[0, s:s + n] = f
+    for v in videos:
+        # The whole video through the tower at once (attention within each temporal group, as mlx-vlm's
+        # cu_seqlens), its rows split by group into the groups' blocks.
+        f = run_tower(tower, v["patches"], v["thw"]).astype(emb.dtype)
+        o = 0
+        for s, n in v["spans"]:
+            emb[0, s:s + n] = f[o:o + n]; o += n
+        assert o == f.shape[0]
     return emb, feats
 
 
@@ -243,9 +298,11 @@ def run_case(a, case_path, tower, model):
     os.makedirs(a.out, exist_ok=True)
     name = os.path.splitext(os.path.basename(case_path))[0]
     case = json.load(open(case_path))
-    ids, imgs, pre, spans = build(case, os.path.expanduser(a.model))
+    ids, imgs, pre, spans, videos = build(case, os.path.expanduser(a.model))
     grids = [p[1] for p in pre]
-    MRoPE.POS = positions(ids, grids)
+    blocks = [(s, g) for (s, _n), g in zip(spans, grids)]
+    blocks += [(s, (1, v["thw"][1], v["thw"][2])) for v in videos for s, _n in v["spans"]]
+    MRoPE.POS = positions(len(ids), blocks)
     tag = ("_f32" if a.f32 else "") + (f"_t{a.tower_bits}" if a.tower_bits else "")
     if a.mode in ("prompt", "ref"):
         info = {"ids": ids, "min_pixels": case.get("min_pixels", MIN_PIXELS),
@@ -254,22 +311,37 @@ def run_case(a, case_path, tower, model):
              "resized_sha256": hashlib.sha256(r.tobytes()).hexdigest(),
              "patches_sha256": hashlib.sha256(pt.tobytes()).hexdigest()}
             for p, (pt, g, r), (s, n) in zip(imgs, pre, spans)],
+            "videos": [
+            {"video": v["src"], "fps": v["fps"], "source_fps": v["source_fps"], "frames_indices": v["indices"],
+             "grid_thw": v["thw"], "timestamps": v["timestamps"], "starts": [s for s, _n in v["spans"]],
+             "tokens_per_group": v["spans"][0][1] if v["spans"] else 0,
+             "video_min_pixels": case.get("video_min_pixels", VIDEO_MIN_PIXELS),
+             "video_max_pixels": case.get("video_max_pixels", VIDEO_MAX_PIXELS),
+             "resized_sha256": hashlib.sha256(v["resized"].tobytes()).hexdigest(),
+             "patches_sha256": hashlib.sha256(v["patches"].tobytes()).hexdigest()} for v in videos],
             "positions": MRoPE.POS.tolist()}
         json.dump(info, open(os.path.join(a.out, f"{name}.json"), "w"))
         for i, (pt, _g, r) in enumerate(pre):
             np.save(os.path.join(a.out, f"{name}_img{i}_resized.npy"), r)
             np.save(os.path.join(a.out, f"{name}_img{i}_patches.npy"), pt)
-        print(name, len(ids), "tokens,", [(g, n) for g, (s, n) in zip(grids, spans)], flush=True)
+        for i, v in enumerate(videos):
+            np.save(os.path.join(a.out, f"{name}_vid{i}_resized.npy"), v["resized"])
+            np.save(os.path.join(a.out, f"{name}_vid{i}_patches.npy"), v["patches"])
+        print(name, len(ids), "tokens,", [(g, n) for g, (s, n) in zip(grids, spans)],
+              [(v["thw"], v["timestamps"]) for v in videos], flush=True)
         if a.mode == "prompt":
             return
     if a.mode in ("tower", "ref"):
         for i, (pt, g, _) in enumerate(pre):
             f = run_tower(tower, pt, g)
             np.save(os.path.join(a.out, f"{name}_img{i}_tower{tag}.npy"), np.array(f.astype(mx.float32)))
+        for i, v in enumerate(videos):
+            f = run_tower(tower, v["patches"], v["thw"])
+            np.save(os.path.join(a.out, f"{name}_vid{i}_tower{tag}.npy"), np.array(f.astype(mx.float32)))
         if a.mode == "tower":
             print(name, "tower", grids, flush=True)
             return
-    emb, _ = embeddings(model, tower, ids, pre, spans)
+    emb, _ = embeddings(model, tower, ids, pre, spans, videos)
     mx.eval(emb)
     cache = make_prompt_cache(model)
     logits = None

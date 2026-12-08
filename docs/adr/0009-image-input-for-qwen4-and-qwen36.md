@@ -37,6 +37,18 @@ text; the input gains images in `ingot serve`'s OpenAI chat API.
   exactness, and with a short question after it there is no aligned cut past the image): the prompt still has to read
   those images' rows, so the engine keeps the tower's output of the latest images (one image at the pixel cap, 32 MB
   at 4 MP, counted by the plan) and reuses it by key; the tower is deterministic, so this is bit-exact.
+- **Video:** the reference is mlx-vlm 0.8.3's (Qwen3VLVideoProcessor, load_video, the processor's timestamps): a
+  file sampled at 2 frames per second (4-768 frames, even, indices linspace(0, total − 1, n) rounded half to even), a
+  smart_resize over the whole clip (T·h·w within 4096 – 25,165,824 pixels), every frame resized as an image, and the
+  frames in temporal groups of two (an odd count repeats the last). The prompt gets one "<s.s seconds>" marker and one
+  vision block per group, written into the rendered text before tokenizing as the processor does, and transformers'
+  get_rope_index gives each group the positions of an image of t = 1. The tower's attention runs within each group
+  (cu_seqlens per group) and its positions repeat per group, so each group is one tower input like an image (two
+  frames instead of one doubled): the tower, the positions, the prefix cache's keys (one per group, flagged as video)
+  and the kept rows treat it as an image, and the tower's work never exceeds one group's. Two differences, written in
+  the CHANGELOG: a frame stays within the server's image cap (the processor would let a 2-frame clip take 12.6 MP per
+  frame), and files are decoded by AVFoundation (cv2's FFmpeg in the reference: other pixels, measured); frame lists
+  are exact.
 - **Exactness** (ADR 2): bit-exact between ingot's paths with images (batched vs chained prefill, cache hit vs miss,
   serve vs ingot-dev), goldens for a fixed image set, and the mean next-token KL against the fp32 reference below
   0.01 over ~16 images × 64 forced tokens, with the p99, the maximum, the top-1 agreement and every position over 0.1
@@ -55,4 +67,5 @@ text; the input gains images in `ingot serve`'s OpenAI chat API.
 
 - The tower takes 0.90 GB of weights and ~0.7 GB of work at 4 MP from the expert cache (`ingot plan` shows it).
 - Every rotating kernel takes one more buffer (the position table); without images it is a 16-byte zero table.
-- Video (frames, temporal patches and timestamps) reuses the tower, the positions and the keys.
+- Video reuses the tower, the positions, the keys and the kept rows (up to one video at its cap, 100 MB at 12,288
+  tokens); its prompt costs the same tokens as the model's processor gives.

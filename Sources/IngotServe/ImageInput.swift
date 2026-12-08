@@ -44,6 +44,8 @@ public struct VisionServeOptions: Sendable {
 struct ImagePart {
     var url: String
     var detail: String?
+    /// A video part instead (VideoInput.swift): the media of a request keep their order in one list.
+    var video: VideoPart?
 }
 
 extension ChatServer {
@@ -80,8 +82,11 @@ extension ChatServer {
     }
 
     /// The bytes of an image URL.
-    static func fetch(_ url: String, allowURLs: Bool, index i: Int) throws -> Data {
-        let tag = "image \(i + 1)"
+    static func fetch(
+        _ url: String, allowURLs: Bool, index i: Int, kind: String? = nil,
+        limit: Int = VisionServeOptions.maxDownloadBytes
+    ) throws -> Data {
+        let tag = kind ?? "image \(i + 1)"
         if url.hasPrefix("data:") {
             guard let comma = url.firstIndex(of: ","), url[..<comma].hasSuffix(";base64") else {
                 throw APIError(400, "\(tag): data URLs must be base64 (data:image/png;base64,…)")
@@ -105,10 +110,10 @@ extension ChatServer {
                     out = .failure(APIError(400, "\(tag): \(e.localizedDescription)"))
                 } else if let h = r as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
                     out = .failure(APIError(400, "\(tag): HTTP \(h.statusCode) from \(u.host ?? "")"))
-                } else if let d, d.count <= VisionServeOptions.maxDownloadBytes {
+                } else if let d, d.count <= limit {
                     out = .success(d)
                 } else {
-                    out = .failure(APIError(400, "\(tag): larger than \(VisionServeOptions.maxDownloadBytes >> 20) MB"))
+                    out = .failure(APIError(400, "\(tag): larger than \(limit >> 20) MB"))
                 }
                 sem.signal()
             }.resume()
