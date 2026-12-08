@@ -154,23 +154,30 @@ ci_fidelity() {
 
 # toy-qwen4-moe with images against ref/qwen4_vision_ref.py (mlx-vlm 0.8.3's preprocessing and tower, the tower in
 # fp32 on the CPU, and mlx-lm's qwen4_moe with mRoPE; its Python is CI_REF_PY_QWEN4 with mlx-vlm installed): the
-# preprocessing byte for byte, the tower's relative error (≤ VISION_TOWER_MAX_REL), and the mean KL of the next token
-# over two cases × 64 forced positions (< 0.01).
+# preprocessing byte for byte, the tower's relative error per precision regime (VisionTower.Precision: q·k compensated
+# up to qkMaxPatches patches, chart and multi, ≤ VISION_TOWER_MAX_REL; uncompensated past it, document with 5084
+# patches, which also takes two matmul chunks, ≤ VISION_TOWER_MAX_REL_LARGE), and the mean KL of the next token over
+# two cases × 64 forced positions (< 0.01). The toy measures 3.9e-5 – 5.5e-5 and 2.6e-5; the real tower, 1.4e-4 –
+# 5.2e-4 compensated (chart 3.3e-4) and 7.1e-4 – 1.0e-3 uncompensated (docs/development.md).
 VISION_TOWER_MAX_REL=4e-4
+VISION_TOWER_MAX_REL_LARGE=4e-4
 fidelity_vision() {
-    local model="$TOYDIR/toy-qwen4-moe" out=ref/out/vision-toy c cases=() list="" rel
+    local model="$TOYDIR/toy-qwen4-moe" out=ref/out/vision-toy c cases=() list="" rel cap
     "$QWEN4_REF_PY" -c 'import mlx_vlm' 2>/dev/null \
         || fail "--toy: CI_REF_PY_QWEN4 has no mlx-vlm (pip install mlx-vlm==0.8.3; see ref/qwen4_vision_ref.py)"
-    for c in chart multi; do cases+=("cases-vision/$c.json"); list="$list$out/$c.json,"; done
+    for c in chart multi; do list="$list$out/$c.json,"; done
+    for c in chart multi document; do cases+=("cases-vision/$c.json"); done
     run fid-vision-ref sh -c "cd ref && '$QWEN4_REF_PY' qwen4_ref.py qwen4_vision_ref.py ref --model '$model' \
         --vision '$model/model.safetensors' --case ${cases[*]} --out out/vision-toy --n 64 --f32"
-    for c in chart multi; do
+    for c in chart multi document; do
+        cap=$VISION_TOWER_MAX_REL
+        [ "$c" = document ] && cap=$VISION_TOWER_MAX_REL_LARGE
         run "fid-vision-$c" "$DEV" vision --model "$model" --case "$out/$c.json"
         rel=$(sed -n 's/.*rel\. error \([0-9.e+-]*\),.*/\1/p' "$LOG_DIR/fid-vision-$c.log" | sort -g | tail -n 1)
         [ -n "$rel" ] || fail "fidelity of the toy tower: no relative error in $LOG_DIR/fid-vision-$c.log"
-        awk -v r="$rel" -v l="$VISION_TOWER_MAX_REL" 'BEGIN { exit !(r <= l) }' \
-            || fail "toy tower: relative error $rel against the fp32 tower (cap $VISION_TOWER_MAX_REL)"
-        echo "toy tower ($c): relative error $rel (cap $VISION_TOWER_MAX_REL)"
+        awk -v r="$rel" -v l="$cap" 'BEGIN { exit !(r <= l) }' \
+            || fail "toy tower: relative error $rel against the fp32 tower (cap $cap)"
+        echo "toy tower ($c): relative error $rel (cap $cap)"
     done
     run fid-vision-kl "$DEV" vision --kl --model "$model" --cases "${list%,}" --n 64
     local kl
