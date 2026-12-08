@@ -27,10 +27,12 @@ let usage = """
       fncheck      --model DIR --ref DIR [--layers N] [--gen N]   Flash-Next vs the harness (ref/flashnext/harness.py)
       vision       --case ref/out/vision-<x>/<case>.json [--model DIR [--gen N]]   preprocessing = the reference's,
                    byte for byte; with --model the tower against it, with --gen the prompt through the engine
-                   --kl --model DIR --cases a.json,b.json [--n 64]   KL with images against the fp32 reference
+                   --kl --model DIR --cases a.json,b.json [--n 64] [--router-at P,…]   KL with images against the
+                   fp32 reference (--router-at: router experts and logits per layer at those positions)
       fnprof       --model DIR [--rows 8] [--pos 4096] [--prefill 2048]       Flash-Next: per-piece kernel profile
     quality:
       kl           [--ref exact|mlx|mlx-f32|mlx-prefix]   KL against the exact path (default) or mlx-lm
+                   --ref mlx|mlx-f32 --router-at P,…   also the router report at those positions (Qwen4 MoE)
     maintenance:
       rowscal      [--pdir prompts-es] [--n 256] [--cost-prompts 512,4K,16K,32K] [--out f]   row calibration
     --version      prints the version

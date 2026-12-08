@@ -27,6 +27,11 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   0.8.3): the resized pixels byte for byte and the tower's relative error against the fp32 tower. `ingot-dev vision
   --kl --cases …` gives the next-token KL against the fp32 reference with images; `--ref-tower` feeds the reference's
   own tower rows, leaving the language model's share.
+- `ingot-dev kl --ref mlx|mlx-f32` and `ingot-dev vision --kl`: `--router-at P[,P…]` prints, at those decode
+  positions of Qwen4 MoE, each layer's router top-k experts and logits for ingot and the fp32 reference, the first
+  layer where the experts differ with the reference's margin there against mlx-lm bf16's own router error, and the
+  first layer where ingot's router error exceeds mlx-lm bf16's. The references come from `ref/logits_ref.py --router`
+  and `ref/qwen4_vision_ref.py --router`; `ref/kl_npy.py --at P,…` gives mlx-lm bf16's own KL at those positions.
 
 ### Changed
 

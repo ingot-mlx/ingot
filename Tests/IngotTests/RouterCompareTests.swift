@@ -1,0 +1,35 @@
+import Testing
+
+import IngotBench
+
+/// The router report's verdict (ingot-dev kl/vision --kl --router-at): first layer with other experts, and whether
+/// the reference's margin there is within mlx-lm bf16's own logit error.
+@Suite struct RouterCompareTests {
+    static let l0 = RouterLayer(experts: [0, 1], ingot: [4, 3, 1, 0], f32: [4, 3, 1, 0], bf16: [4, 3, 1, 0])
+
+    @Test func nearTieAtFirstDifferingLayer() throws {
+        let l1 = RouterLayer(experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 0.95, 1.0, 0])
+        let v = RouterCompare.verdict([Self.l0, l1], k: 2)
+        let d = try #require(v.diff)
+        #expect(d.layer == 1)
+        #expect(abs(d.margin - 0.02) < 1e-5)
+        #expect(abs(d.bf16Error - 0.05) < 1e-5)
+        #expect(abs(d.ingotError - 0.03) < 1e-5)
+        #expect(d.nearTie)
+        #expect(v.aboveBF16 == nil)
+    }
+
+    @Test func flipBeyondBF16ErrorIsNotATie() throws {
+        let l1 = RouterLayer(experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 1, 0.98, 0])
+        let v = RouterCompare.verdict([Self.l0, l1], k: 2)
+        let d = try #require(v.diff)
+        #expect(d.layer == 1)
+        #expect(!d.nearTie)
+        #expect(v.aboveBF16 == 1)
+    }
+
+    @Test func topKBreaksTiesToLowerIndex() {
+        #expect(RouterCompare.topK([1, 2, 2, 0], 2) == [1, 2])
+        #expect(RouterCompare.topK([0.5, 3, 1, 3], 3) == [1, 3, 2])
+    }
+}

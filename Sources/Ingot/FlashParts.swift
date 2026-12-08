@@ -129,6 +129,32 @@ public final class FlashParts {
     let pidx, pslot, pemb, kf, vf, gated, normd: MTLBuffer
     /// Qwen4 MoE: the shared expert gate's logits [rows, 64] before they go to column E of `logitsR`.
     let sgl: MTLBuffer
+    /// Per layer, a copy of row 0's router logits (`logitsR`, routerN floats) and chosen experts (`inds`, K) of the
+    /// last round, for ingot-dev's `--router-at`; nil (nothing encoded) unless `captureRouter(true)`.
+    public private(set) var routerCapture: (logits: [MTLBuffer], experts: [MTLBuffer])?
+
+    /// Turns the router capture on (one pair of buffers per layer) or off.
+    public func captureRouter(_ on: Bool) {
+        routerCapture =
+            on
+            ? (
+                parts.map { _ in ctx.buffer(length: routerN * 4) },
+                parts.map { _ in ctx.buffer(length: (K * 4 + 15) / 16 * 16) }
+            ) : nil
+    }
+
+    /// The last round's row 0 per layer: its K experts by rank and its E router logits (empty without the capture).
+    public func capturedRouter() -> [(experts: [Int], logits: [Float])] {
+        guard let rc = routerCapture else { return [] }
+        return zip(rc.experts, rc.logits).map { x, l in
+            (
+                Array(UnsafeBufferPointer(start: x.contents().bindMemory(to: UInt32.self, capacity: K), count: K)).map {
+                    Int($0)
+                },
+                Array(UnsafeBufferPointer(start: l.contents().bindMemory(to: Float.self, capacity: E), count: E))
+            )
+        }
+    }
     /// xh in permuted int8 and its scales per group of 64 (created in the first chunk that uses it).
     var xq8: (q: MTLBuffer, s: MTLBuffer)?
     /// The drafter's context is the next layer's attention input, not the stream mean (Qwen4 MoE; `encodeCapture`).
