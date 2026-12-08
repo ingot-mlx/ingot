@@ -157,14 +157,7 @@ import Metal
             rows: logitRows)
     }
     if !check && failures.contains(where: { $0.hasPrefix("golden") }) { exit(1) }
-    if let es = m.expertStream {
-        // macOS stops a command buffer whose wait for the CPU passes ~5 s: the expert thread must answer well within it.
-        let ms = es.takeLongestAnswerMs()
-        print(String(format: "  longest GPU wait for the CPU: %.1f ms (budget %.0f)", ms, ExpertStream.answerBudgetMs))
-        if check && ms > ExpertStream.answerBudgetMs {
-            failures.append(String(format: "GPU wait for the CPU %.0f ms", ms))
-        }
-    }
+    if let es = m.expertStream, let f = longestGPUWait(es), check { failures.append(f) }
     if check {
         if failures.isEmpty {
             print(checkSummary(prompts: prompts.count, noDrafter: noDrafter, mlxCompared: mlxCompared))
@@ -310,6 +303,14 @@ private func f32Margin(_ base: String, at pos: Int) -> Double? {
 private func genDrafterDir(_ dir: URL, _ cfg: ModelConfig, mode: String) throws -> URL? {
     if mode == "normal" { return try? resolvedDrafterDir(dir, cfg, toyPack: true) }
     return try resolvedDrafterDir(dir, cfg, toyPack: true)
+}
+
+/// Prints the longest GPU wait for the CPU of the prompts; the failure when it passes the budget (macOS stops a command
+/// buffer whose wait for the CPU passes ~5 s: the CPU must answer well within it).
+private func longestGPUWait(_ es: ExpertStream) -> String? {
+    let ms = es.takeLongestAnswerMs()
+    print(String(format: "  longest GPU wait for the CPU: %.1f ms (budget %.0f)", ms, ExpertStream.answerBudgetMs))
+    return ms > ExpertStream.answerBudgetMs ? String(format: "GPU wait for the CPU %.0f ms", ms) : nil
 }
 
 private func checkSummary(prompts: Int, noDrafter: Bool, mlxCompared: Int) -> String {
