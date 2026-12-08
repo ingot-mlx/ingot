@@ -214,13 +214,14 @@ import IngotServe
     }
 }
 
-/// ingot-dev vision --kl --model DIR --cases a.json,b.json[,…] [--n 64] [--ref-tower]: KL(reference ‖ ingot) of the next token with
-/// images, as `kl --ref mlx-f32` does for text: the prompt read by the prefill with the tower's rows, then the
-/// reference's greedy tokens forced one by one. Reference: qwen4_vision_ref.py logits --f32 (tower fp32 on the CPU,
-/// language model fp32) over its own greedy (`<case>_gen_f32.json`) into `<case>_logits_f32.npy`. Prints each case
-/// and the whole set: mean, p99, max, top-1 agreement, and every position over 0.1 with the reference's top-1 − top-2
-/// margin there (a small margin is a tie, not an error). --ref-tower feeds the reference's own fp32 tower rows
-/// (`<case>_img<i>_tower_f32.npy`) instead of ingot's tower: what is left is the language model's share.
+/// ingot-dev vision --kl --model DIR --cases a.json,b.json[,…] [--n 64] [--ref-tower]: KL(reference ‖ ingot) of the
+/// next token with images, as `kl --ref mlx-f32` does for text: the prompt read by the prefill with the tower's rows,
+/// then the reference's greedy tokens forced one by one. Reference: qwen4_vision_ref.py logits --f32 (tower fp32 on the
+/// CPU, language model fp32) over its own greedy (`<case>_gen_f32.json`) into `<case>_logits_f32.npy`. Prints each
+/// case and the whole set: mean, median, p99, max, top-1 agreement, every position over 0.1 with the reference's
+/// top-1 − top-2 margin there, and every top-1 disagreement (a tie when that margin is under 0.5). --ref-tower feeds
+/// the reference's own fp32 tower rows (`<case>_img<i>_tower_f32.npy`) instead of ingot's tower: what is left is the
+/// language model's share.
 @MainActor func cmdVisionKL() throws {
     let model = try args.required("model", modelHelp)
     let cases = try args.required("cases", "--cases ref/out/vision-<x>/<case>.json,…").split(separator: ",").map(
@@ -249,7 +250,7 @@ import IngotServe
         let l = log(s) + mx
         return (0..<V).map { Double(p[$0]) - l }
     }
-    var all: [Double] = [], agreeAll = 0, big: [String] = []
+    var all: [Double] = [], agreeAll = 0, big: [String] = [], flips: [String] = [], ties = 0
     for c in cases {
         let o = try jsonFile(c)
         let ids = (try field(o, "ids", as: [Int].self)).map { UInt32($0) }
@@ -280,6 +281,13 @@ import IngotServe
         let ref = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
         let steps = min(n, force.count, ref.shape[0] - 1)
+        // The mRoPE positions of this very prompt against the reference's own (`positions`, [3][n]).
+        if let want = o["positions"] as? [[Int]] {
+            let pos = MRope.positions(count: ids.count, images: places).pos
+            guard pos.map({ Int($0.0) }) == want[0] && pos.map({ Int($0.1) }) == want[1]
+                && pos.map({ Int($0.2) }) == want[2]
+            else { throw UsageError("\(name): mRoPE positions differ from the reference's") }
+        }
         m.reset()
         m.setImagePositions(prompt: ids.count, images: places)
         m.attachImageRows(prompt: ids.count, items)
@@ -299,18 +307,21 @@ import IngotServe
                 for i in 0..<V where a[i] > -30 { kl += exp(a[i]) * (a[i] - b[i]) }
                 kls.append(kl)
                 let ta = argmaxIndex(a)
-                if ta == argmaxIndex(b) { agree += 1 }
-                if kl > 0.1 {
-                    let second = a.indices.filter { $0 != ta }.map { a[$0] }.max() ?? a[ta]
-                    big.append(String(format: "%@:%d KL %.3f margin %.3f", name, j, kl, a[ta] - second))
+                let margin = a[ta] - (a.indices.filter { $0 != ta }.map { a[$0] }.max() ?? a[ta])
+                if ta == argmaxIndex(b) {
+                    agree += 1
+                } else {
+                    flips.append(String(format: "%@:%d margin %.3f", name, j, margin))
+                    if margin < VisionKL.tieMargin { ties += 1 }
                 }
+                if kl > 0.1 { big.append(String(format: "%@:%d KL %.3f margin %.3f", name, j, kl, margin)) }
             }
         }
         all += kls; agreeAll += agree
         print(
             String(
-                format: "%@ (%d tok, %d images): KL mean %.5f, max %.4f, top-1 %d/%d", name, ids.count,
-                places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
+                format: "%@ (%d tok, %d images, positions = reference): KL mean %.5f, max %.4f, top-1 %d/%d", name,
+                ids.count, places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
     }
     let s = all.sorted()
     print(
@@ -319,6 +330,14 @@ import IngotServe
             all.reduce(0, +) / Double(all.count), s[s.count / 2], s[min(s.count - 1, s.count * 99 / 100)],
             s.last!, 100 * Double(agreeAll) / Double(all.count)))
     if !big.isEmpty { print("KL > 0.1 (reference top1 − top2 margin): " + big.joined(separator: ", ")) }
+    print(
+        "top-1 differs at \(flips.count) positions, \(ties) of them ties (reference margin < \(VisionKL.tieMargin)): "
+            + flips.joined(separator: ", "))
+}
+
+enum VisionKL {
+    /// A top-1 disagreement where the reference's own top-1 − top-2 log-probability margin is below this is a tie.
+    static let tieMargin = 0.5
 }
 
 /// A JSON file's top-level object.
