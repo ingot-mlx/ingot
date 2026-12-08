@@ -161,13 +161,14 @@ public struct ModelFootprint: Sendable, Equatable {
     /// one holds `AttentionLayer.ringSize` slots, which depends on the prefill chunk.
     public var windowLayers = 0, window = 0
     /// Vision tower (models with `vision_config` and its weights): its bf16 weights as loaded (the MLP padded to a
-    /// multiple of 64), the work of one image of `visionMaxPixels` (VisionTower.scratchBytes) and the output rows the
-    /// engine keeps for an image sent again (one image at the cap, VisionTower.rowBytes); 0 without a tower.
-    public var visionWeightBytes = 0, visionMaxPixels = 4_194_304
+    /// multiple of 64), the work of one image of `visionMaxPixels` (VisionTower.scratchBytes; a video runs one temporal
+    /// group at a time, each within that cap) and the output rows the engine keeps for media sent again (one image or
+    /// one video at its cap, VisionTower.keptRowBytes); 0 without a tower.
+    public var visionWeightBytes = 0, visionMaxPixels = 4_194_304, visionMaxVideoPixels = 25_165_824
     public var visionScratchBytes: Int {
         guard visionWeightBytes > 0, let vc = visionConfig else { return 0 }
         return VisionTower.scratchBytes(vc, patches: visionMaxPixels / (vc.patch * vc.patch))
-            + VisionTower.rowBytes(vc, pixels: visionMaxPixels)
+            + VisionTower.keptRowBytes(vc, imagePixels: visionMaxPixels, videoPixels: visionMaxVideoPixels)
     }
     public var visionConfig: VisionConfig?
     /// Fixed KV of the sliding-window layers for prefill chunks of `chunkRows` rows (0 without them).

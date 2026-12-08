@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "video", "video": "out/vision-videos/zoom", "fps": 2.0}, {"type": "text", "text": "Describe this video. Where might it have been filmed?"}]}], "kwargs": {"enable_thinking": false}}

@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "video", "video": "out/vision-videos/pan", "fps": 2.0}, {"type": "text", "text": "Describe this video."}]}], "kwargs": {"enable_thinking": false}}

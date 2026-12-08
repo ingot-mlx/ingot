@@ -57,6 +57,7 @@ package func plannedFootprint(dir: URL, cfg: ModelConfig, drafterDir: URL?) thro
     // Vision tower: its work is sized for the server's pixel cap (--image-max-pixels; --no-vision leaves it out).
     if args.flags.contains("no-vision") { fp.visionWeightBytes = 0 }
     if let v = args.opts["image-max-pixels"].flatMap({ Int($0) }) { fp.visionMaxPixels = v }
+    if let v = args.opts["video-max-pixels"].flatMap({ Int($0) }) { fp.visionMaxVideoPixels = v }
     if args.opts["expert-cache-gb"] != nil {
         fp.streamable = nil
     } else if fp.streamable != nil, let g = args.opts["expert-pf-group"].flatMap({ Int($0) }) {

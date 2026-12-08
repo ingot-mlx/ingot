@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "video", "video": "vision/videos/counter", "fps": 2.0}, {"type": "text", "text": "Which numbers appear in this video, in order? Answer briefly."}]}], "kwargs": {"enable_thinking": false}}

@@ -27,6 +27,8 @@ public final class ChatServer: @unchecked Sendable {
     public var agentGuards = false
     /// Images (ImageInput.swift): nil for a model without a vision tower (image parts are a 400).
     public var vision: VisionServeOptions?
+    /// Videos (VideoInput.swift): nil without a vision tower (video parts are a 400).
+    public var video: VideoServeOptions?
 
     public init(engine: InferenceEngine, info: ChatModelInfo, modelId: String) {
         self.engine = engine
@@ -119,19 +121,8 @@ public final class ChatServer: @unchecked Sendable {
             throw APIError(400, "messages must be a non-empty list")
         }
         try Self.rejectUnsupported(b)
-        var parts: [ImagePart]? = vision == nil ? nil : []
-        let (text, promptIds, msgs, tools) = try Self.prompt(body: b, info: info, images: &parts)
-        var ids = promptIds.map { UInt32($0) }
-        var images: [InferenceEngine.EngineImage] = []
-        if let parts, !parts.isEmpty, let v = vision {
-            var notes: [String] = []
-            let prepared = try Self.loadImages(parts, v) { notes.append($0) }
-            let (keyIds, places) = try VisionPrompt.expand(
-                ids: ids, images: prepared, pad: v.imageToken, merge: v.merge)
-            ids = keyIds
-            images = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
-            for n in notes { log(n) }
-        }
+        let (text, ids, images, msgs, tools) = try Self.media(
+            body: b, info: info, vision: vision, video: video, note: log)
         // Debugging (ingot serve --dump-requests DIR): the body and prompt of each request (and its output when it ends).
         var dumpName: String?
         if let dir = dumpDirectory {
@@ -228,12 +219,24 @@ public final class ChatServer: @unchecked Sendable {
         return try prompt(body: b, info: info, images: &none)
     }
 
-    /// `prompt`, with the image parts (in order) into `images` when it is not nil (a model with a vision tower): the
-    /// template writes one image pad for each.
-    static func prompt(body b: JSONValue, info: ChatModelInfo, images: inout [ImagePart]?) throws -> (
+    /// `prompt`, with the image and video parts (in order) into `images` when it is not nil (a model with a vision
+    /// tower): the template writes one image pad for each image and one video placeholder for each video, which
+    /// `videos` (the videos' parts → their preprocessing) turns into one timestamped block per temporal group before
+    /// tokenizing.
+    static func prompt(
+        body b: JSONValue, info: ChatModelInfo, images: inout [ImagePart]?,
+        videos: (([VideoPart]) throws -> [PreparedVideo])? = nil
+    ) throws -> (
         text: String, ids: [Int], messages: [JSONValue], tools: [JSONValue]?
     ) {
         let msgs = try normalize(b["messages"]?.array ?? [], dialect: info.dialect, images: &images)
+        let parts = (images ?? []).compactMap(\.video)
+        var rewrite: ((String) throws -> String)?
+        if !parts.isEmpty {
+            guard let videos else { throw APIError(400, "this server has no video input") }
+            let prepared = try videos(parts)
+            rewrite = { try Self.timestampVideos($0, prepared) }
+        }
         var tools = b["tools"]?.array
         if let tc = b["tool_choice"]?.string, tc == "none" { tools = nil }
         if tools?.isEmpty == true { tools = nil }
@@ -250,9 +253,10 @@ public final class ChatServer: @unchecked Sendable {
             kwargs.append((effortKey, .string(info.dialect.reasoningEffort(re))))
         }
         let p: (text: String, ids: [Int])
-        do { p = try info.prompt(messages: msgs, tools: tools, addGenerationPrompt: true, kwargs: kwargs) } catch {
-            throw APIError(400, "chat template failed: \(error)")
-        }
+        do {
+            p = try info.prompt(
+                messages: msgs, tools: tools, addGenerationPrompt: true, kwargs: kwargs, rewrite: rewrite)
+        } catch let e as APIError { throw e } catch { throw APIError(400, "chat template failed: \(error)") }
         return (p.text, p.ids, msgs, tools)
     }
 
@@ -273,8 +277,9 @@ public final class ChatServer: @unchecked Sendable {
         var out: [JSONValue] = []
         /// Content of a user or tool message: a string, or parts when it has images.
         func content(_ c: JSONValue?) throws -> JSONValue {
+            let media = ["image_url", "input_image", "image", "video_url", "video"]
             guard images != nil, let parts = c?.array,
-                parts.contains(where: { ["image_url", "input_image", "image"].contains($0["type"]?.string ?? "") })
+                parts.contains(where: { media.contains($0["type"]?.string ?? "") })
             else { return try text(c) }
             var out: [JSONValue] = []
             for p in parts {
@@ -292,8 +297,21 @@ public final class ChatServer: @unchecked Sendable {
                     }
                     images!.append(ImagePart(url: url, detail: iu?["detail"]?.string ?? p["detail"]?.string))
                     out.append(.object([("type", .string("image"))]))
+                case "video_url":
+                    let vu = p["video_url"]
+                    guard let url = vu?.string ?? vu?["url"]?.string else {
+                        throw APIError(400, "video part without video_url.url")
+                    }
+                    images!.append(ImagePart(url: "", video: VideoPart(url: url, fps: p["fps"]?.number)))
+                    out.append(.object([("type", .string("video"))]))
+                case "video":
+                    guard let frames = p["video"]?.array?.compactMap({ $0.string }), !frames.isEmpty else {
+                        throw APIError(400, "video part without a list of frame URLs")
+                    }
+                    images!.append(ImagePart(url: "", video: VideoPart(frames: frames, fps: p["fps"]?.number)))
+                    out.append(.object([("type", .string("video"))]))
                 case let type:
-                    throw APIError(400, "this server supports text and image parts (part of type \(type))")
+                    throw APIError(400, "this server supports text, image and video parts (part of type \(type))")
                 }
             }
             return .array(out)

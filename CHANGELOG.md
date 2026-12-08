@@ -8,6 +8,17 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ### Added
 
+- Video input for the same models: `ingot serve` takes `video_url` content parts (a video file: MP4, MOV or whatever
+  AVFoundation decodes; `data:` URLs, and files or http(s) when URLs are allowed) and `video` parts with a list of
+  frame URLs and an `fps`. A file is sampled as the model's processor does (2 frames per second, between 4 and 768
+  frames); each pair of frames is one block of the prompt with its time before it (`<1.2 seconds>`), and the tower
+  runs one pair at a time. `--video-fps`, `--video-max-frames` and `--video-max-pixels` (the whole clip's pixels,
+  default the model's 25,165,824) lower the model's limits; **a frame is also kept within `--image-max-pixels`**,
+  which the model's processor does not do (a short clip at a high resolution), and the server logs every video its
+  caps reduce. A video sent again resumes from the prefix cache and reuses the tower's rows, as an image does.
+  AVFoundation decodes a file to slightly different pixels than the reference's decoder (mean |diff| 0.96 on an
+  H.264 test clip); frame lists are exact.
+
 - Image input for Qwen4-35B-A3B (and any Qwen3.5/3.6/4 checkpoint that carries its vision tower, `vision_config` and
   `model.visual.*`): `ingot serve` takes OpenAI `image_url` (and `input_image`) content parts in user and tool
   messages, as `data:` URLs or, when it listens on loopback (or with `--allow-image-urls`), `http(s)://`, `file://`

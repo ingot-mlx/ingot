@@ -85,8 +85,11 @@ import IngotServe
                     100 * Double(n) / Double(ref.count), Double(sum) / Double(ref.count), maxd))
         }
     }
-    if bad > 0 { throw UsageError("vision: \(bad) image(s) differ from the reference") }
-    print("vision: \(images.count) image(s) identical to the reference")
+    bad += try checkCaseVideos((obj["videos"] as? [[String: Any]]) ?? [], stem: stem, root: root, tower: tower)
+    if bad > 0 { throw UsageError("vision: \(bad) image(s) or video(s) differ from the reference") }
+    print(
+        "vision: \(images.count) image(s) and \((obj["videos"] as? [Any])?.count ?? 0) video(s) identical to the reference"
+    )
     if args.opts["gen"] != nil { try visionGen(casePath: casePath, root: root, cfg: cfg) }
 }
 
@@ -122,31 +125,55 @@ import IngotServe
         let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
         return try ImagePrep.prepare(try ImagePrep.decode(try Data(contentsOf: url)), prep)
     }
+    var ids: [UInt32]
+    var engineImages: [InferenceEngine.EngineImage]
     if let msgs = obj["messages"] as? [[String: Any]] {
-        let info = try ChatModelInfo(directory: dir)
-        var out: [JSONValue] = []
+        // A case in messages form through ingot serve's request handling (ChatServer.preparedPrompt): image parts
+        // as file URLs, videos as frame lists (a folder of PNGs or a list, at the part's fps) or files.
+        func abs(_ p: String) -> String { p.hasPrefix("/") ? p : root.appendingPathComponent(p).path }
+        var outMsgs: [[String: Any]] = []
         for m in msgs {
-            var o: [(String, JSONValue)] = [("role", .string(try field(m, "role", as: String.self)))]
+            var o = m
             if let parts = m["content"] as? [[String: Any]] {
-                var ps: [JSONValue] = []
-                for p in parts {
+                o["content"] = try parts.map { p -> [String: Any] in
                     if let path = p["image"] as? String {
-                        prepared.append(try load(path))
-                        ps.append(.object([("type", .string("image"))]))
-                    } else {
-                        ps.append(.object([("type", .string("text")), ("text", .string(p["text"] as? String ?? ""))]))
+                        return ["type": "image_url", "image_url": ["url": abs(path)]]
                     }
+                    if p["type"] as? String == "video" {
+                        var q: [String: Any] = [:]
+                        if let fps = p["fps"] as? Double { q["fps"] = fps }
+                        if let list = p["video"] as? [String] {
+                            q["type"] = "video"; q["video"] = list.map(abs)
+                        } else if let path = p["video"] as? String {
+                            let u = abs(path)
+                            var isDir: ObjCBool = false
+                            if FileManager.default.fileExists(atPath: u, isDirectory: &isDir), isDir.boolValue {
+                                let names = try FileManager.default.contentsOfDirectory(atPath: u)
+                                q["type"] = "video"
+                                q["video"] = names.filter { $0.hasSuffix(".png") }.sorted().map { u + "/" + $0 }
+                            } else {
+                                q["type"] = "video_url"; q["video_url"] = ["url": u]
+                            }
+                        }
+                        return q
+                    }
+                    return ["type": "text", "text": p["text"] as? String ?? ""]
                 }
-                o.append(("content", .array(ps)))
-            } else {
-                o.append(("content", .string(m["content"] as? String ?? "")))
             }
-            out.append(.object(o))
+            outMsgs.append(o)
         }
-        let kw = (obj["kwargs"] as? [String: Any] ?? [:]).map { (k, v) -> (String, JSONValue) in
-            (k, (v as? Bool).map { .bool($0) } ?? .string("\(v)"))
-        }
-        single = try info.prompt(messages: out, kwargs: kw).ids.map { UInt32($0) }
+        var body: [String: Any] = ["messages": outMsgs]
+        if let kw = obj["kwargs"] { body["chat_template_kwargs"] = kw }
+        var vo = VisionServeOptions(directory: dir, config: vc, maxPixels: prep.maxPixels)
+        vo.prep.minPixels = prep.minPixels
+        var video = VideoServeOptions(directory: dir, config: vc, image: vo.prep)
+        if let v = obj["video_min_pixels"] as? Int { video.prep.minPixels = v }
+        if let v = obj["video_max_pixels"] as? Int { video.prep.maxPixels = v }
+        let r = try ChatServer.preparedPrompt(
+            body: try JSONSerialization.data(withJSONObject: body), info: try ChatModelInfo(directory: dir),
+            vision: vo, video: video
+        ) { print("  note: \($0)") }
+        (ids, engineImages) = (r.ids, r.images)
     } else {
         let r = (try field(obj, "ids", as: [Int].self)).map { UInt32($0) }
         ref = r
@@ -159,10 +186,11 @@ import IngotServe
             prepared.append(try load(try field(im, "path", as: String.self)))
         }
         single += r[i...]
+        let (x, places) = try VisionPrompt.expand(
+            ids: single, images: prepared, pad: UInt32(vc.imageToken), merge: vc.merge)
+        if let ref { precondition(x.count == ref.count && zip(x, ref).allSatisfy { ImageKey.isKey($0) || $0 == $1 }) }
+        (ids, engineImages) = (x, zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) })
     }
-    let (ids, places) = try VisionPrompt.expand(
-        ids: single, images: prepared, pad: UInt32(vc.imageToken), merge: vc.merge)
-    if let ref { precondition(ids.count == ref.count && zip(ids, ref).allSatisfy { ImageKey.isKey($0) || $0 == $1 }) }
     let maxCtx = ids.count + nGen + 64
     let plan = try memoryPlan(
         dir: dir, cfg: cfg, device: ctx.device,
@@ -175,7 +203,7 @@ import IngotServe
     let dr = args.flags.contains("no-drafter") ? nil : try openModelDrafter(ctx, dir, cfg, m)
     let eng = InferenceEngine(model: m, drafter: dr, maxSnapshots: 0, prefixCacheBytes: 0)
     eng.vision = try VisionTower(ctx: ctx, store: store, config: vc)
-    eng.pendingImages = zip(places, prepared).map { InferenceEngine.EngineImage(prompt: $0, image: $1) }
+    eng.pendingImages = engineImages
     var fp = ""
     eng.onPromptLogits = { row in fp = rowFingerprint(m, row: row) }
     let r = try eng.generate(
@@ -287,6 +315,11 @@ import IngotServe
                 items.append((pi, try tower.encode(p).rows))
             }
         }
+        let vids = try klVideos(
+            o, stem: stem, root: root, merge: vc.merge, outHidden: vc.outHidden, tower: tower,
+            refTower: args.flags.contains("ref-tower"))
+        places += vids.map(\.image)
+        items += vids
         let ref = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
         let steps = min(n, force.count, ref.shape[0] - 1)
