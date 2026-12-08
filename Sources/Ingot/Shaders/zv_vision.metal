@@ -253,3 +253,22 @@ struct VtAttnParams { uint H; uint rows; uint rowsPad; uint seg; float scale; ui
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Image rows into the embeddings of a prefill chunk: row r (prompt position pos0 + r) whose map entry is ≥ 0 takes
+// that row of the tower's output, in each of `copies` streams (Flash-Next's hyper-connections: 4; else 1).
+// Grid (D, rows).
+struct VisInjectParams { uint pos0; uint D; uint ld; uint copies; uint mlen; };
+
+[[kernel]] void vis_inject(device float*         dst  [[buffer(0)]],
+                           const device float*   rows [[buffer(1)]],   // [image tokens, D]
+                           const device int*     map  [[buffer(2)]],   // [mlen]: row of each position, −1 for text
+                           constant VisInjectParams& p [[buffer(3)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    const uint i = gid.x, r = gid.y, pos = p.pos0 + r;
+    if (i >= p.D || pos >= p.mlen) return;
+    const int k = map[pos];
+    if (k < 0) return;
+    const float v = rows[size_t(k) * p.D + i];
+    for (uint c = 0; c < p.copies; c++) dst[size_t(r) * p.ld + c * p.D + i] = v;
+}

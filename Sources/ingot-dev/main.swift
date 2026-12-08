@@ -16,6 +16,8 @@ let usage = """
       gen          --prompts 512,4K --n 128 [--check] [--mode both|spec|normal] [--jsonl f --label l] [--route-trace f]
       reuse        state after a reply and snapshots, bit-exact with the step-by-step path
       prefixcache  prefix cache across sessions, with ingot serve's defaults (lossy prefill on MoE; --int8 0 --qk8 0)
+      visioncheck  [--image FILE] [--n 32]   images: split prefill, prefix cache (same/other image, turn 2) and
+                   drafter, bit by bit, through ingot serve's request handling
       splitcheck   [--prompt 4K] [--cuts 64,1024,…]   prefill split at 64-aligned cuts = whole, bit-exact
       shapes       [--models toy-a,toy-b,…] [--prompts 512]   several shapes in one process, each with its golden
       toymodels    --out DIR [--arch moe,dense,flash] [--seed 1] [--force]   toy models (scripts/ci.sh --toy)
@@ -23,8 +25,9 @@ let usage = """
       batchcheck   [--prompts 512,4K,chat] [--rows 2,4,8] [--n 32] [--reps R]   batched decode = alone, bit-exact
                    --serve [--rows 2,4] [--seed S]   ingot serve's loop with slots: each turn = alone, turn 2 from live
       fncheck      --model DIR --ref DIR [--layers N] [--gen N]   Flash-Next vs the harness (ref/flashnext/harness.py)
-      vision       --case ref/out/vision-<x>/<case>.json [--model DIR [--dump]]   image preprocessing = the
-                   reference's, byte for byte; with --model the vision tower against the reference's fp32 output
+      vision       --case ref/out/vision-<x>/<case>.json [--model DIR [--gen N]]   preprocessing = the reference's,
+                   byte for byte; with --model the tower against it, with --gen the prompt through the engine
+                   --kl --model DIR --cases a.json,b.json [--n 64]   KL with images against the fp32 reference
       fnprof       --model DIR [--rows 8] [--pos 4096] [--prefill 2048]       Flash-Next: per-piece kernel profile
     quality:
       kl           [--ref exact|mlx|mlx-f32|mlx-prefix]   KL against the exact path (default) or mlx-lm
@@ -41,6 +44,7 @@ runCommand {
     case "gen": try cmdGen()
     case "reuse": try cmdReuse()
     case "prefixcache": try cmdPrefixCache()
+    case "visioncheck": try cmdVisionCheck()
     case "splitcheck": try cmdSplitCheck()
     case "shapes": try cmdShapes()
     case "toymodels": try cmdToyModels()
@@ -48,7 +52,14 @@ runCommand {
     case "batchcheck": try cmdBatchCheck()
     case "fncheck": try cmdFNCheck()
     case "fnprof": try cmdFNProf()
-    case "vision": try cmdVision()
+    case "vision":
+        if args.flags.contains("kl") {
+            try cmdVisionKL()
+        } else if args.opts["messages"] != nil {
+            try cmdVisionMessages()
+        } else {
+            try cmdVision()
+        }
     // Quality
     case "kl":
         switch args.str("ref", "exact") {

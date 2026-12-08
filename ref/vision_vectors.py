@@ -33,7 +33,10 @@ def main():
         rh, rw = _smart_resize_image(h, w, factor=32, min_pixels=mn, max_pixels=mx)
         out["smart_resize"].append({"h": h, "w": w, "min": mn, "max": mx, "out": [rh, rw]})
     for seed, (w, h, W, H) in enumerate([(37, 23, 64, 96), (90, 60, 32, 24), (64, 16, 64, 40), (50, 40, 20, 80),
-                                         (77, 3, 25, 9), (19, 31, 224, 352)]):
+                                         (77, 3, 25, 9), (19, 31, 224, 352),
+                                         # Pillow runs the vertical pass first when the height shrinks by more than
+                                         # twice what the width does: wider and shorter, both shorter, and the tie.
+                                         (70, 52, 72, 40), (90, 60, 80, 30), (90, 60, 80, 40)]):
         a = rand_image(seed, w, h)
         r = np.array(Image.fromarray(a).resize((W, H), resample=Image.BICUBIC))
         out["resize"].append({"seed": seed, "w": w, "h": h, "W": W, "H": H,

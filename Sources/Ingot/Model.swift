@@ -108,6 +108,12 @@ public final class HybridModel {
     public let fn: FlashParts?
     /// Gemma 4 E2B/E4B per-layer inputs (GemmaPLE.swift); nil in the other models.
     public let ple: GemmaPLE?
+    /// RoPE positions of the prompt (mRoPE with images; RopePositions.swift), read by every rotating kernel.
+    public let ropePos: RopePositions
+    /// Image rows of the prompt being read (ImageRows.swift; nil: text only).
+    public internal(set) var imageRows: ImageRows?
+    /// Pad tokens of images and videos (config.json; Qwen3.5/3.6/4's by default).
+    public var visionTokens = (image: 248_056, video: 248_057)
     /// Maximum rows of a verification round.
     public static let decodeRows = 16
     /// End tokens (generation_config.json; by default those of Qwen3.5/3.6).
@@ -259,6 +265,7 @@ public final class HybridModel {
             progress?(i)
         }
         layers = ls
+        ropePos = Self.ropePositions(ctx, ls, fn)
         let root = String(try store.layerPrefix(0).dropLast("layers.0.".count))  // "language_model.model."
         finalNorm = flash ? dummy : try Self.normWeight(ctx, store, root + sp.names.finalNorm, sp.block.finalNorm)
         embedNormW = try sp.block.embedNorm.map { n in
@@ -321,15 +328,7 @@ public final class HybridModel {
         ats = Self.prefillAttentionBuffers(ctx, spec: sp, rows: C)
         gdnChunk =
             hasDelta ? GDNChunk(ctx: ctx, maxRows: C) : nil
-        if let first = ls.first(where: { $0.moeOpt != nil }) {
-            let pm = try PrefillMoE(ctx: ctx, weights: first.moeW, config: cfg, rows: C)
-            pm.x = pxn
-            pm.accumulateInto = ph
-            pm.setBiases(first.moe)
-            pmoe = pm
-        } else {
-            pmoe = nil
-        }
+        pmoe = try Self.prefillMoE(ctx, ls, cfg, rows: C, x: pxn, into: ph)
         if let I = ls.compactMap({ $0.dense?.inter }).max() {
             pff = (ctx.buffer(length: C * 2 * I * 2), ctx.buffer(length: C * I * 2))
         } else {
@@ -696,6 +695,29 @@ public final class HybridModel {
                 a.fixedChunk = Self.decodeChunk(promptTokens: n, latent: a.mla != nil, maxCtx: maxCtx)
             }
         }
+    }
+}
+
+extension HybridModel {
+    /// The prefill MoE of the first MoE layer (its weights and biases; nil without MoE), reading `x` and adding into
+    /// `into`.
+    static func prefillMoE(
+        _ ctx: MetalContext, _ ls: [Layer], _ cfg: ModelConfig, rows: Int, x: MTLBuffer, into: MTLBuffer
+    ) throws -> PrefillMoE? {
+        guard let first = ls.first(where: { $0.moeOpt != nil }) else { return nil }
+        let pm = try PrefillMoE(ctx: ctx, weights: first.moeW, config: cfg, rows: rows)
+        pm.x = x
+        pm.accumulateInto = into
+        pm.setBiases(first.moe)
+        return pm
+    }
+
+    /// The prompt's RoPE positions, shared by every attention layer and the flash parts.
+    static func ropePositions(_ ctx: MetalContext, _ ls: [Layer], _ fn: FlashParts?) -> RopePositions {
+        let rp = RopePositions(ctx: ctx)
+        for l in ls { if case .attn(let a) = l.mixer { a.ropePos = rp } }
+        fn?.ropePos = rp
+        return rp
     }
 }
 

@@ -375,7 +375,7 @@ import Metal
 /// the exact prefill. Not its expert skipping (Flash-Next's SSD experts): it depends on read timing and is not
 /// reproducible (--expert-skip-rank N turns it on). Rounds without timings (as in gen --golden-logits): with the measured copy
 /// policy, the rows of each round depend on the machine load and step 6 repeats a history that has to end the same.
-@MainActor private func prefixCheckOptions(_ cfg: ModelConfig) throws -> EngineOptions {
+@MainActor func prefixCheckOptions(_ cfg: ModelConfig) throws -> EngineOptions {
     var opts = try engineOptions(cfg, serve: true)
     if args.opts["expert-skip-rank"] == nil { opts.expertSkipRank = nil }
     opts.bench.copyPolicyUntimed = true

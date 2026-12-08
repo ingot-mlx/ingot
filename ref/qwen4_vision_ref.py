@@ -40,6 +40,7 @@ import numpy as np
 from mlx_lm.models.cache import make_prompt_cache
 from mlx_lm.utils import load
 from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import Qwen3VLImageProcessor
+import mlx_vlm.models.qwen3_vl.vision as qwen3_vl_vision
 from mlx_vlm.models.qwen3_vl.vision import VisionModel
 from mlx_vlm.models.qwen4_moe.config import VisionConfig
 from PIL import Image, ImageOps
@@ -194,14 +195,32 @@ def build(case, model_dir):
     return out, imgs, pre, spans
 
 
+def explicit_attention(q, k, v, scale, **_):
+    """softmax(q·kᵀ·scale)·v in fp32, 1024 queries at a time: the fp32 reference's attention. mlx 0.32.5's fused
+    scaled_dot_product_attention on the CPU returns wrong rows for some lengths (a 3000x3002 photo, 16128 patches:
+    relative error 0.9 against this and against the GPU, and not the same between two runs)."""
+    out = []
+    for s in range(0, q.shape[2], 1024):
+        a = (q[:, :, s:s + 1024] * scale) @ k.swapaxes(-1, -2)
+        out.append(mx.softmax(a, axis=-1, precise=True) @ v)
+        mx.eval(out[-1])
+    return mx.concatenate(out, axis=2)
+
+
 def run_tower(tower, patches, thw):
-    """The tower's output for one image; fp32 towers run on the CPU (exact fp32)."""
+    """The tower's output for one image; fp32 towers run on the CPU (exact fp32, explicit attention)."""
     dt = tower.patch_embed.proj.weight.dtype
     dev = mx.cpu if dt == mx.float32 else mx.gpu
-    with mx.stream(dev):
-        f = tower(mx.array(patches).astype(dt), mx.array([thw]))
-        f = f[0] if isinstance(f, tuple) else f
-        mx.eval(f)
+    fused = qwen3_vl_vision.ensure_fused_sdpa
+    if dev == mx.cpu:
+        qwen3_vl_vision.ensure_fused_sdpa = explicit_attention
+    try:
+        with mx.stream(dev):
+            f = tower(mx.array(patches).astype(dt), mx.array([thw]))
+            f = f[0] if isinstance(f, tuple) else f
+            mx.eval(f)
+    finally:
+        qwen3_vl_vision.ensure_fused_sdpa = fused
     return f
 
 

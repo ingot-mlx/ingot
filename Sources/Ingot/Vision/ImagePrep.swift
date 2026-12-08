@@ -7,7 +7,7 @@ import ImageIO
 //   2. smart_resize: height and width to multiples of 32 (patch 16 × merge 2), Python's round (half to even), then
 //      floor/ceil rescaling into [minPixels, maxPixels];
 //   3. PIL's bicubic resample on uint8 (separable convolution, a = −0.5, support widened when shrinking, 22-bit
-//      fixed-point coefficients, rounding and clipping to 0…255): the same bytes as PIL;
+//      fixed-point coefficients, rounding and clipping to 0…255, Pillow 13's pass order): the same bytes as PIL;
 //   4. (x/255 − 0.5)/0.5 in fp32, the frame doubled along T and the patches in 2×2 merge-block order: rows of
 //      3 · 2 · 16 · 16 = 1536.
 // PNG decodes to the same pixels as PIL; JPEG does not (ImageIO and libjpeg differ by a few levels), which is
@@ -259,46 +259,56 @@ public enum ImagePrep {
     /// `Image.resize((w, h), BICUBIC)` of an RGB image.
     public static func resizeBicubic(_ im: RGBImage, width W: Int, height H: Int) -> RGBImage {
         if W == im.width && H == im.height { return im }
+        // ImagingResampleInner (Pillow 13): the horizontal pass first, unless the height shrinks by more than twice
+        // what the width does; the passes round to uint8 in between, so the order changes bytes. (The horizontal pass
+        // only goes over the rows the vertical one reads; computing all of them gives the same bytes.)
+        let dh = im.height - H, dw = im.width - W
+        if dh > 0 && dh > 2 * dw {
+            return horizontalPass(verticalPass(im, height: H), width: W)
+        }
+        return verticalPass(horizontalPass(im, width: W), height: H)
+    }
+
+    static func horizontalPass(_ im: RGBImage, width W: Int) -> RGBImage {
+        if W == im.width { return im }
         let half = Int32(1) << Int32(precisionBits - 1)
-        var cur = im
-        // ImagingResample: the horizontal pass first (only over the rows the vertical one reads; computing all of
-        // them gives the same bytes), then the vertical one.
-        if W != im.width {
-            let (b, ks, k) = coeffs(inSize: im.width, outSize: W)
-            var out = [UInt8](repeating: 0, count: W * cur.height * 3)
-            cur.pixels.withUnsafeBufferPointer { src in
-                for y in 0..<cur.height {
-                    let row = y * cur.width * 3
-                    for xx in 0..<W {
-                        let (xmin, xn) = b[xx]
-                        var s0 = half, s1 = half, s2 = half
-                        for x in 0..<xn {
-                            let c = k[xx * ks + x], p = row + (xmin + x) * 3
-                            s0 &+= Int32(src[p]) &* c; s1 &+= Int32(src[p + 1]) &* c; s2 &+= Int32(src[p + 2]) &* c
-                        }
-                        let o = (y * W + xx) * 3
-                        out[o] = clip8(s0); out[o + 1] = clip8(s1); out[o + 2] = clip8(s2)
+        let (b, ks, k) = coeffs(inSize: im.width, outSize: W)
+        var out = [UInt8](repeating: 0, count: W * im.height * 3)
+        im.pixels.withUnsafeBufferPointer { src in
+            for y in 0..<im.height {
+                let row = y * im.width * 3
+                for xx in 0..<W {
+                    let (xmin, xn) = b[xx]
+                    var s0 = half, s1 = half, s2 = half
+                    for x in 0..<xn {
+                        let c = k[xx * ks + x], p = row + (xmin + x) * 3
+                        s0 &+= Int32(src[p]) &* c; s1 &+= Int32(src[p + 1]) &* c; s2 &+= Int32(src[p + 2]) &* c
                     }
+                    let o = (y * W + xx) * 3
+                    out[o] = clip8(s0); out[o + 1] = clip8(s1); out[o + 2] = clip8(s2)
                 }
             }
-            cur = RGBImage(width: W, height: cur.height, pixels: out)
         }
-        if H != cur.height {
-            let (b, ks, k) = coeffs(inSize: cur.height, outSize: H)
-            var out = [UInt8](repeating: 0, count: W * H * 3)
-            cur.pixels.withUnsafeBufferPointer { src in
-                for yy in 0..<H {
-                    let (ymin, yn) = b[yy]
-                    for x in 0..<(W * 3) {
-                        var s = half
-                        for y in 0..<yn { s &+= Int32(src[(ymin + y) * W * 3 + x]) &* k[yy * ks + y] }
-                        out[yy * W * 3 + x] = clip8(s)
-                    }
+        return RGBImage(width: W, height: im.height, pixels: out)
+    }
+
+    static func verticalPass(_ im: RGBImage, height H: Int) -> RGBImage {
+        if H == im.height { return im }
+        let half = Int32(1) << Int32(precisionBits - 1)
+        let W = im.width
+        let (b, ks, k) = coeffs(inSize: im.height, outSize: H)
+        var out = [UInt8](repeating: 0, count: W * H * 3)
+        im.pixels.withUnsafeBufferPointer { src in
+            for yy in 0..<H {
+                let (ymin, yn) = b[yy]
+                for x in 0..<(W * 3) {
+                    var s = half
+                    for y in 0..<yn { s &+= Int32(src[(ymin + y) * W * 3 + x]) &* k[yy * ks + y] }
+                    out[yy * W * 3 + x] = clip8(s)
                 }
             }
-            cur = RGBImage(width: W, height: H, pixels: out)
         }
-        return cur
+        return RGBImage(width: W, height: H, pixels: out)
     }
 
     // MARK: patches

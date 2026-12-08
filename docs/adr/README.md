@@ -13,3 +13,4 @@ it costs. A record is not edited when the decision changes: a new one supersedes
 | [0006](0006-weights-mlx-safetensors-no-gguf-flash-next-format-and-ssd-experts.md) | MLX safetensors only, never GGUF; Flash-Next in its own lossless format; experts can be read from the SSD. |
 | [0007](0007-ingot-serve-openai-compatible-with-exact-prefix-cache.md) | `ingot serve` speaks the OpenAI chat API and resumes from an exact prefix cache. |
 | [0008](0008-qwen4-moe-from-mlx-safetensors-with-n-gram-tables-on-the-ssd.md) | Qwen4 MoE runs Flash-Next's architecture from its MLX safetensors, with the n-gram tables read from the SSD. |
+| [0009](0009-image-input-for-qwen4-and-qwen36.md) | Images for Qwen4 and Qwen3.6: bf16 tower, mRoPE positions from one table, image keys in the prefix cache. |
