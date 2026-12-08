@@ -38,7 +38,7 @@ import Testing
         }
     }
 
-    /// PIL's `resize(BICUBIC)` byte for byte: up, down, one axis only and mixed.
+    /// PIL's `resize(BICUBIC)` byte for byte: up, down, one axis only, mixed, and either pass first.
     @Test func bicubicMatchesPIL() throws {
         let rows = try #require(try Self.vectors()["resize"] as? [[String: Any]])
         #expect(rows.count >= 6)
