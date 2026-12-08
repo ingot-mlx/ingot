@@ -69,7 +69,11 @@ extension ExpertStream {
             let wait = ta - (spun ? t0 : max(job.queuedNs, lastAnswerNs))
             lastAnswerNs = ta
             statsLock.lock()
-            longestAnswerNs = max(longestAnswerNs, wait)
+            if case .custom = job.kind {
+                longestPleNs = max(longestPleNs, wait)
+            } else {
+                longestExpertNs = max(longestExpertNs, wait)
+            }
             statsLock.unlock()
             if let d = deferredPrefetch {
                 deferredPrefetch = nil

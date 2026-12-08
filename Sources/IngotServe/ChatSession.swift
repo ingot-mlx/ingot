@@ -211,9 +211,12 @@ extension ChatServer {
             }
             if !st.wallMs.isEmpty { log("[\(job.id)]   " + st.roundSummary) }
             if let es = m.expertStream {
+                let w = es.takeLongestWaits()
                 log(
                     String(
-                        format: "[%@]   longest GPU wait for the CPU %.1f ms", job.id, es.takeLongestAnswerMs()))
+                        format:
+                            "[%@]   longest GPU wait for the CPU %.1f ms (experts %.1f, PLE %.1f, reads ahead %.1f)",
+                        job.id, w.longest, w.experts, w.ple, w.ahead))
             }
             if let p = m.kvPool, let b = poolBefore, p.grows != b.0 || p.shrinks != b.1 {
                 log(

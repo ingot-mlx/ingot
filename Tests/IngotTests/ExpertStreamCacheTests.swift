@@ -200,9 +200,11 @@ import Testing
         let s = f.stream
         Self.answer(s) { usleep(3000) }
         Self.answer(s) { usleep(7000) }
-        let first = s.takeLongestAnswerMs()
-        #expect(first >= 7 && first < ExpertStream.answerBudgetMs, "\(first) ms")
-        #expect(s.takeLongestAnswerMs() == 0)
+        // `.custom` is the PLE rows of a round: counted as such, not as an expert answer.
+        let first = s.takeLongestWaits()
+        #expect(first.ple >= 7 && first.ple < ExpertStream.answerBudgetMs, "\(first.ple) ms")
+        #expect(first.experts == 0 && first.ahead == 0 && first.longest == first.ple)
+        #expect(s.takeLongestWaits().longest == 0)
     }
 
     @Test func testWaitStartsAtTheSignal() throws {
@@ -217,7 +219,7 @@ import Testing
         usleep(50000)
         s.event.signaledValue = v
         while s.event.signaledValue < v + 1 { usleep(100) }
-        let ms = s.takeLongestAnswerMs()
+        let ms = s.takeLongestWaits().longest
         #expect(ms >= 3 && ms < 50, "\(ms) ms")
     }
 
@@ -233,8 +235,9 @@ import Testing
         s.prefillBeginBulk(cb, cb.makeComputeCommandEncoder()!, layer: 0).endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        let ms = s.takeLongestAnswerMs()
-        #expect(ms >= 80 && ms < ExpertStream.answerBudgetMs, "\(ms) ms")
+        let w = s.takeLongestWaits()
+        #expect(w.ahead >= 80 && w.ahead < ExpertStream.answerBudgetMs, "\(w.ahead) ms")
+        #expect(w.experts == 0 && w.ple == 0)
     }
 
     @Test func tooSmallCacheIsRejected() throws {

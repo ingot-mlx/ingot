@@ -308,8 +308,11 @@ private func genDrafterDir(_ dir: URL, _ cfg: ModelConfig, mode: String) throws 
 /// Prints the longest GPU wait for the CPU of the prompts; the failure when it passes the budget (macOS stops a command
 /// buffer whose wait for the CPU passes ~5 s: the CPU must answer well within it).
 private func longestGPUWait(_ es: ExpertStream) -> String? {
-    let ms = es.takeLongestAnswerMs()
-    print(String(format: "  longest GPU wait for the CPU: %.1f ms (budget %.0f)", ms, ExpertStream.answerBudgetMs))
+    let w = es.takeLongestWaits(), ms = w.longest
+    print(
+        String(
+            format: "  longest GPU wait for the CPU: %.1f ms (budget %.0f; experts %.1f, PLE %.1f, reads ahead %.1f)",
+            ms, ExpertStream.answerBudgetMs, w.experts, w.ple, w.ahead))
     return ms > ExpertStream.answerBudgetMs ? String(format: "GPU wait for the CPU %.0f ms", ms) : nil
 }
 

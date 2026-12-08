@@ -161,24 +161,34 @@ public final class ExpertStream: @unchecked Sendable {
     }
     public internal(set) var stats = Stats()
     let statsLock = NSLock()
-    /// The longest GPU wait for the CPU thread's answer since the last `takeLongestAnswerMs` (per job, from the GPU's
-    /// signal to its answer: the spin's end when the thread waited for the signal, otherwise the later of its queuing
-    /// and the previous answer, an upper bound; `statsLock`). The GPU's waits for the reads ahead (`readyEvent`) are
-    /// measured by `pf`. macOS stops a command buffer whose wait for the CPU passes ~5 s
-    /// (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks hold them to.
-    /// `resetStats` does not clear it.
-    var longestAnswerNs: UInt64 = 0
+    /// The longest GPU wait for the CPU thread's answer since the last `takeLongestWaits`, for an expert job and for the
+    /// PLE rows of a round (`.custom`): per job, from the GPU's signal to its answer (the spin's end when the thread
+    /// waited for the signal, otherwise the later of its queuing and the previous answer, an upper bound; `statsLock`).
+    /// The GPU's waits for the reads ahead (`readyEvent`) are measured by `pf`. macOS stops a command buffer whose wait
+    /// for the CPU passes ~5 s (`kIOGPUCommandBufferCallbackErrorTimeout`); `answerBudgetMs` is the limit the checks
+    /// hold them to. `resetStats` does not clear them.
+    var longestExpertNs: UInt64 = 0, longestPleNs: UInt64 = 0
     /// When the CPU thread last answered `event` (its own).
     var lastAnswerNs: UInt64 = 0
     package static let answerBudgetMs = 1000.0
 
-    /// The longest GPU wait for the CPU since the last call (ms; answers and reads ahead), and starts over.
-    package func takeLongestAnswerMs() -> Double {
+    /// The longest GPU waits for the CPU (ms), by what the GPU waited for.
+    package struct GPUWaits {
+        /// An expert job's answer (`event`), the PLE rows of a round (`event`) and a read ahead (`readyEvent`).
+        package var experts = 0.0, ple = 0.0, ahead = 0.0
+        package var longest: Double { max(experts, ple, ahead) }
+    }
+
+    /// The longest GPU waits for the CPU since the last call, and starts over.
+    package func takeLongestWaits() -> GPUWaits {
         statsLock.lock()
         defer { statsLock.unlock() }
-        let ms = Double(max(longestAnswerNs, pf.takeLongestWaitNs())) / 1e6
-        longestAnswerNs = 0
-        return ms
+        let w = GPUWaits(
+            experts: Double(longestExpertNs) / 1e6, ple: Double(longestPleNs) / 1e6,
+            ahead: Double(pf.takeLongestWaitNs()) / 1e6)
+        longestExpertNs = 0
+        longestPleNs = 0
+        return w
     }
     var prefetchedKeys = Set<Int>()
     /// Top-k of each row in the wide read into pass-through buffers (0 = the previous read-ahead into the cache;
