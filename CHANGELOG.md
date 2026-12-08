@@ -29,8 +29,9 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   own tower rows, leaving the language model's share.
 - `ingot-dev kl --ref mlx|mlx-f32` and `ingot-dev vision --kl`: `--router-at P[,P…]` prints, at those decode
   positions of Qwen4 MoE, each layer's router top-k experts and logits for ingot and the fp32 reference, the first
-  layer where the experts differ with the reference's margin there against mlx-lm bf16's own router error, and the
-  first layer where ingot's router error exceeds mlx-lm bf16's. The references come from `ref/logits_ref.py --router`
+  layer where the experts differ with the reference gap between the experts ingot exchanged (and the Kth − K+1th
+  margin) against mlx-lm bf16's own router error, the first differing layer beyond that error, and the first layer
+  where ingot's router error exceeds mlx-lm bf16's. The references come from `ref/logits_ref.py --router`
   and `ref/qwen4_vision_ref.py --router`; `ref/kl_npy.py --at P,…` gives mlx-lm bf16's own KL at those positions.
 
 ### Changed

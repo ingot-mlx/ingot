@@ -202,9 +202,9 @@ func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -
     return (try load("_f32"), try load(""))
 }
 
-/// Per position of `at`: the first layer where ingot's experts differ from the fp32 reference's top-k, with the
-/// reference's margin there against mlx-lm bf16's own logit error (a near-tie when within it), or that they are the
-/// same; the first differing layer beyond that error, if any; the first layer where ingot's router-logit error
+/// Per position of `at`: the first layer where ingot's experts differ from the fp32 reference's top-k, with the gap
+/// between the experts ingot exchanged (and the reference's Kth − K+1th margin) against mlx-lm bf16's own logit error
+/// (a near-tie when within it), or that they are the same; the first differing layer beyond that error, if any; the first layer where ingot's router-logit error
 /// exceeds mlx-lm bf16's; and each layer's top-k of both. `refs`: the reference's gate logits (`routerRefs`).
 func routerReport(
     name: String, at: [Int], kls: [Double], captures: [Int: [(experts: [Int], logits: [Float])]],
@@ -222,14 +222,15 @@ func routerReport(
         var line = String(format: "router at %@:%d (KL %.3f): ", name, p, kls[p])
         if let d = v.diff {
             line += String(
-                format: "experts differ first at layer %d: reference margin (Kth − K+1th logit) %.4f, "
-                    + "mlx-lm bf16 error there %.4f, ingot's %.4f: %@", d.layer, d.margin, d.bf16Error, d.ingotError,
-                d.nearTie ? "near-tie" : "beyond mlx-lm bf16's error")
+                format: "experts differ first at layer %d: exchanged gap %.4f (reference margin Kth − K+1th %.4f), "
+                    + "mlx-lm bf16 error there %.4f, ingot's %.4f: %@", d.layer, d.gap, d.margin, d.bf16Error,
+                d.ingotError, d.nearTie ? "near-tie" : "beyond mlx-lm bf16's error")
             line +=
                 v.beyond.map {
                     String(
-                        format: "; first differing layer beyond mlx-lm bf16's error: %d (margin %.4f, bf16 error %.4f, "
-                            + "ingot's %.4f)", $0.layer, $0.margin, $0.bf16Error, $0.ingotError)
+                        format: "; first differing layer beyond mlx-lm bf16's error: %d (gap %.4f, margin %.4f, "
+                            + "bf16 error %.4f, ingot's %.4f)", $0.layer, $0.gap, $0.margin, $0.bf16Error,
+                        $0.ingotError)
                 } ?? "; no differing layer beyond mlx-lm bf16's error"
         } else {
             line += "same experts in all \(L) layers"

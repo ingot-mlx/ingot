@@ -134,21 +134,23 @@ below mlx-vlm bf16's floor on every large image. On the real Qwen4 tower the rel
 ≤ 4e-3); CI checks both regimes on the toy.
 
 Large KL at a clear-margin position can be a router near-tie: Qwen4 picks 8 of 256 experts per layer, and when the
-reference's 8th and 9th router logits are closer than mlx-lm bf16's own error there, any implementation may take the
-other one. `--router-at P` (with the references' `--router`) shows each layer's choice. Measured on Qwen4-35B-A3B
-(calibrated checkpoint, its own references):
+experts an implementation exchanges (one in the reference's top 8 for one outside it) are closer in the reference's
+router logits than mlx-lm bf16's own error there, either choice is within that error. `--router-at P` (with the
+references' `--router`) shows each layer's choice. Measured on Qwen4-35B-A3B (calibrated checkpoint, its own
+references):
 
 - `multi` (images), position 41: KL 0.502 with the reference's p = 0.990 (mlx-lm bf16's own KL there 0.0006). Ingot's
-  experts first differ at layer 10 (reference margin 0.0010, mlx-lm bf16 error 0.0238, ingot's 0.0124). That flip
+  experts first differ at layer 10 (exchanged gap 0.0010, mlx-lm bf16 error 0.0238, ingot's 0.0124). That flip
   costs nothing: the fp32 reference forced to ingot's layer-10 choice moves by KL < 1e-4. The KL is layer 24's flip:
   the reference ranks 58 (−4.5214) and 138 (−4.5221) 7th and 8th, 33 (−4.5282) and 144 (−4.5346) 9th and 10th
   (margin 0.0061; mlx-lm bf16 error 0.0325; ingot's router error 1.5e-3 relative against bf16's 1.7e-3). Ingot drops
-  58 for 144 (a gap of 0.0132, also within bf16's error), mlx-lm bf16 drops 138 for 33. The fp32
-  reference forced to ingot's layer-24 choice alone gives KL 0.476 against itself and p 0.589 / 0.411, as ingot's
-  0.573 / 0.427; with ingot's choice in all 40 layers, KL 0.506. A near-tie, not an ingot error: no threshold changes.
+  58 for 144 (a gap of 0.0132, also within bf16's error), mlx-lm bf16 drops 138 for 33. The fp32 reference forced to
+  ingot's layer-24 choice alone gives KL 0.476 against itself and p 0.589 / 0.411, as ingot's 0.573 / 0.427; with
+  ingot's choice in all 40 layers, KL 0.506. A near-tie, not an ingot error: no threshold changes.
 - `chat` (text), positions 67 and 77: KL 0.019 and 0.023, as mlx-lm bf16's own (0.015 and 0.021); near-ties at
-  layers 12 (margin 0.0094) and 21 (0.0006). The KL of 0.4 and 1.5 reported there earlier came from `ref/out/gen-qwen4`
-  references written on an older Qwen4 checkpoint (mlx-community's 4-bit text model), not the calibrated one.
+  layers 12 (exchanged gap 0.0094) and 21 (0.0049), no differing layer beyond bf16's error. The KL of 0.4 and 1.5
+  reported there earlier came from `ref/out/gen-qwen4` references written on an older Qwen4 checkpoint
+  (mlx-community's 4-bit text model), not the calibrated one.
 
 The scripts, in `ref/`:
 
@@ -210,7 +212,7 @@ Generated ids go to `ref/out/gen/<prompt>_ingot_<mode>.json`.
 | `batchcheck` | joint decoding of N conversations equal to each alone (`--rows 2,4`, `--seed S` with sampling, `--reps R` to time it; `--serve` for `ingot serve`'s slot loop) |
 | `shapes` | several toy shapes in one process, each against its golden |
 | `toymodels` | generates the toy models (`--out DIR`, `--arch`, `--force`) |
-| `kl` | KL against the exact path (default) or mlx-lm (`--ref mlx`, `mlx-f32`, `mlx-prefix`); with `--ref mlx\|mlx-f32` (and `vision --kl`), `--router-at P,…` reports at those decode positions the first layer where ingot's experts differ from the fp32 reference's top-k, its margin against mlx-lm bf16's own router error (a near-tie within it), and each layer's top-k (Qwen4 MoE; reads `<prompt>_router_f32.npy` and `_router.npy`) |
+| `kl` | KL against the exact path (default) or mlx-lm (`--ref mlx`, `mlx-f32`, `mlx-prefix`); with `--ref mlx\|mlx-f32` (and `vision --kl`), `--router-at P,…` reports at those decode positions the first layer where ingot's experts differ from the fp32 reference's top-k, the reference gap between the experts ingot exchanged (and the Kth − K+1th margin) against mlx-lm bf16's own router error (a near-tie within it), the first differing layer beyond that error, and each layer's top-k (Qwen4 MoE; reads `<prompt>_router_f32.npy` and `_router.npy`) |
 | `rowscal` | calibrates the confidence-based verification rows on this Mac and writes `ingot-rows.json` |
 | `fncheck`, `fnprof` | Flash-Next against its harness; per-piece kernel profile |
 | `vision` | images: preprocessing byte for byte against the reference's prompt files (`--case`), the tower against its fp32 output (`--model`), a case through the engine (`--gen N`, `--messages FILE`, `--golden`), and the KL with images against the fp32 reference (`--kl --cases …`) |

@@ -18,10 +18,13 @@ public struct RouterVerdict {
         public let layer: Int
         /// The reference's k-th − (k+1)-th largest logit at that layer.
         public let margin: Float
+        /// The largest reference logit gap between an expert ingot dropped and one it took (the margin when it swapped
+        /// the k-th for the (k+1)-th).
+        public let gap: Float
         /// max over E of |bf16 − f32| and of |ingot − f32| there.
         public let bf16Error, ingotError: Float
-        /// The flip is within mlx-lm bf16's own error: a near-tie, not an ingot divergence.
-        public var nearTie: Bool { margin <= bf16Error }
+        /// Ingot's exchange is within mlx-lm bf16's own error: a near-tie, not an ingot divergence.
+        public var nearTie: Bool { gap <= bf16Error }
     }
     /// The first layer whose expert set differs from the reference's top-k, or nil.
     public let diff: Diff?
@@ -46,10 +49,14 @@ public enum RouterCompare {
             return Float((d / max(n, 1e-300)).squareRoot())
         }
         func maxErr(_ x: [Float], _ ref: [Float]) -> Float { zip(x, ref).map { abs($0 - $1) }.max() ?? 0 }
-        let diffs = layers.enumerated().filter { Set($0.1.experts) != Set(topK($0.1.f32, k)) }.map { i, l in
+        let diffs = layers.enumerated().compactMap { i, l -> RouterVerdict.Diff? in
+            let ref = Set(topK(l.f32, k)), ing = Set(l.experts)
+            guard ref != ing else { return nil }
             let s = l.f32.sorted(by: >)
+            let gap = ref.subtracting(ing).map { l.f32[$0] }.max()! - ing.subtracting(ref).map { l.f32[$0] }.min()!
             return RouterVerdict.Diff(
-                layer: i, margin: s[k - 1] - s[k], bf16Error: maxErr(l.bf16, l.f32), ingotError: maxErr(l.ingot, l.f32))
+                layer: i, margin: s[k - 1] - s[k], gap: gap, bf16Error: maxErr(l.bf16, l.f32),
+                ingotError: maxErr(l.ingot, l.f32))
         }
         let ri = layers.map { rel($0.ingot, $0.f32) }, rb = layers.map { rel($0.bf16, $0.f32) }
         return RouterVerdict(

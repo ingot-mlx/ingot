@@ -13,6 +13,7 @@ import Testing
         let d = try #require(v.diff)
         #expect(d.layer == 1)
         #expect(abs(d.margin - 0.02) < 1e-5)
+        #expect(abs(d.gap - 0.02) < 1e-5)
         #expect(abs(d.bf16Error - 0.05) < 1e-5)
         #expect(abs(d.ingotError - 0.03) < 1e-5)
         #expect(d.nearTie)
@@ -41,6 +42,17 @@ import Testing
         #expect(b.layer == 2)
         #expect(abs(b.margin - 0.1) < 1e-5)
         #expect(!b.nearTie)
+    }
+
+    /// A deeper swap (chat:35 L22): the Kth − K+1th margin is within bf16's error, the exchanged pair's gap is not.
+    @Test func deeperSwapIsJudgedOnTheExchangedGap() throws {
+        let l1 = RouterLayer(
+            experts: [0, 3], ingot: [3, 1.94, 1.9, 1.96], f32: [3, 2, 1.99, 1.95], bf16: [3, 1.97, 1.99, 1.95])
+        let d = try #require(RouterCompare.verdict([Self.l0, l1], k: 2).diff)
+        #expect(abs(d.margin - 0.01) < 1e-5)
+        #expect(abs(d.gap - 0.05) < 1e-5)
+        #expect(abs(d.bf16Error - 0.03) < 1e-5)
+        #expect(!d.nearTie)
     }
 
     @Test func topKBreaksTiesToLowerIndex() {
