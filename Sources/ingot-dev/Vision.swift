@@ -244,6 +244,13 @@ import IngotServe
     let tower = try VisionTower(ctx: ctx, store: store, config: vc)
     let V = m.vocab
     let fn = try routerCapture(m, routerAt)
+    // With --router-at, every case's positions and router files before any run.
+    let rrefs = try cases.map { c in
+        let stem = URL(fileURLWithPath: c).deletingPathExtension().path
+        let rows = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy")).shape[0]
+        let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
+        return try routerRefs(fn, at: routerAt, base: stem, steps: min(n, force.count, rows - 1))
+    }
     func logp(_ p: UnsafePointer<Float>) -> [Double] {
         var mx = -Double.infinity
         for i in 0..<V { mx = max(mx, Double(p[i])) }
@@ -253,7 +260,7 @@ import IngotServe
         return (0..<V).map { Double(p[$0]) - l }
     }
     var all: [Double] = [], agreeAll = 0, big: [String] = [], flips: [String] = [], ties = 0
-    for c in cases {
+    for (c, rref) in zip(cases, rrefs) {
         let o = try jsonFile(c)
         let ids = (try field(o, "ids", as: [Int].self)).map { UInt32($0) }
         let stem = URL(fileURLWithPath: c).deletingPathExtension().path
@@ -283,7 +290,6 @@ import IngotServe
         let ref = try NPYArray(contentsOf: URL(fileURLWithPath: stem + "_logits_f32.npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: stem + "_gen_f32.json"), key: "ids")
         let steps = min(n, force.count, ref.shape[0] - 1)
-        try checkRouterPositions(routerAt, steps: steps)
         // The mRoPE positions of this very prompt against the reference's own (`positions`, [3][n]).
         if let want = o["positions"] as? [[Int]] {
             let pos = MRope.positions(count: ids.count, images: places).pos
@@ -328,7 +334,9 @@ import IngotServe
             String(
                 format: "%@ (%d tok, %d images, positions = reference): KL mean %.5f, max %.4f, top-1 %d/%d", name,
                 ids.count, places.count, kls.reduce(0, +) / Double(kls.count), kls.max()!, agree, kls.count))
-        if let fn { try routerReport(name: name, base: stem, at: routerAt, kls: kls, captures: captures, k: fn.K) }
+        if let fn, let rref {
+            routerReport(name: name, at: routerAt, kls: kls, captures: captures, refs: rref, k: fn.K)
+        }
     }
     let s = all.sorted()
     print(

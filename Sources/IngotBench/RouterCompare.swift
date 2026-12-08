@@ -25,6 +25,8 @@ public struct RouterVerdict {
     }
     /// The first layer whose expert set differs from the reference's top-k, or nil.
     public let diff: Diff?
+    /// The first differing layer whose flip is not a near-tie (beyond mlx-lm bf16's error), or nil.
+    public let beyond: Diff?
     /// The first layer where ingot's relative router-logit error (L2) exceeds mlx-lm bf16's, or nil.
     public let aboveBF16: Int?
     /// Relative L2 error of the router logits against fp32, per layer.
@@ -44,15 +46,14 @@ public enum RouterCompare {
             return Float((d / max(n, 1e-300)).squareRoot())
         }
         func maxErr(_ x: [Float], _ ref: [Float]) -> Float { zip(x, ref).map { abs($0 - $1) }.max() ?? 0 }
-        var diff: RouterVerdict.Diff?
-        for (i, l) in layers.enumerated() where Set(l.experts) != Set(topK(l.f32, k)) {
+        let diffs = layers.enumerated().filter { Set($0.1.experts) != Set(topK($0.1.f32, k)) }.map { i, l in
             let s = l.f32.sorted(by: >)
-            diff = .init(
+            return RouterVerdict.Diff(
                 layer: i, margin: s[k - 1] - s[k], bf16Error: maxErr(l.bf16, l.f32), ingotError: maxErr(l.ingot, l.f32))
-            break
         }
         let ri = layers.map { rel($0.ingot, $0.f32) }, rb = layers.map { rel($0.bf16, $0.f32) }
         return RouterVerdict(
-            diff: diff, aboveBF16: ri.indices.first { ri[$0] > rb[$0] }, relIngot: ri, relBF16: rb)
+            diff: diffs.first, beyond: diffs.first { !$0.nearTie }, aboveBF16: ri.indices.first { ri[$0] > rb[$0] },
+            relIngot: ri, relBF16: rb)
     }
 }

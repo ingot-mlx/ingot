@@ -141,8 +141,9 @@ other one. `--router-at P` (with the references' `--router`) shows each layer's 
 - `multi` (images), position 41: KL 0.502 with the reference's p = 0.990 (mlx-lm bf16's own KL there 0.0006). Ingot's
   experts first differ at layer 10 (reference margin 0.0010, mlx-lm bf16 error 0.0238, ingot's 0.0124). That flip
   costs nothing: the fp32 reference forced to ingot's layer-10 choice moves by KL < 1e-4. The KL is layer 24's flip:
-  58, 138, 144 and 33 are within 0.01 of each other there (margin 0.0061, mlx-lm bf16 error 0.0325, ingot's router
-  error 1.5e-3 relative against bf16's 1.7e-3). Ingot drops 58 for 144, mlx-lm bf16 drops 138 for 33. The fp32
+  the reference ranks 58 (−4.5214) and 138 (−4.5221) 7th and 8th, 33 (−4.5282) and 144 (−4.5346) 9th and 10th
+  (margin 0.0061; mlx-lm bf16 error 0.0325; ingot's router error 1.5e-3 relative against bf16's 1.7e-3). Ingot drops
+  58 for 144 (a gap of 0.0132, also within bf16's error), mlx-lm bf16 drops 138 for 33. The fp32
   reference forced to ingot's layer-24 choice alone gives KL 0.476 against itself and p 0.589 / 0.411, as ingot's
   0.573 / 0.427; with ingot's choice in all 40 layers, KL 0.506. A near-tie, not an ingot error: no threshold changes.
 - `chat` (text), positions 67 and 77: KL 0.019 and 0.023, as mlx-lm bf16's own (0.015 and 0.021); near-ties at

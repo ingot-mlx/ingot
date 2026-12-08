@@ -32,10 +32,13 @@ def main():
     # qwen4_vision_ref.py's ref mode keeps the greedy's rows (n), its logits mode the n + 1 forced ones.
     p, q = p[:len(q)], q[:len(p)]
     kls = np.where(p > -30, np.exp(p) * (p - q), 0).sum(axis=-1)
+    at = [int(x) for x in a.at.split(",") if x]
+    if any(not 0 <= r < len(kls) for r in at):
+        ap.error(f"--at: rows 0…{len(kls) - 1}")
     print(f"{a.prompt}: KL(mlx-lm fp32 ‖ mlx-lm bf16) mean over {len(kls)} positions {kls.mean():.5f}, "
           f"median {np.median(kls):.5f}, max {kls.max():.4f}")
-    for p in (int(x) for x in a.at.split(",") if x):
-        print(f"KL at {p}: {kls[p]:.4f}")
+    for r in at:
+        print(f"KL at {r}: {kls[r]:.4f}")
 
 
 if __name__ == "__main__":

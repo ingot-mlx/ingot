@@ -102,14 +102,17 @@ import Metal
         let l = log(s) + mx
         return (0..<V).map { Double(p[$0]) - l }
     }
-    for (name, ids) in prompts {
+    // Every prompt's references (and, with --router-at, its positions and router files) before any run.
+    let runs = try prompts.map { name, ids in
         let base = repoRoot.path + "/ref/out/\(gen)/\(name)"
         let ref = try NPYArray(
             contentsOf: URL(fileURLWithPath: base + "_logits\(args.opts["ref"] == "mlx-f32" ? "_f32" : "").npy"))
         let force = try jsonUInt32s(at: URL(fileURLWithPath: base + "_mlx.json"), key: "ids")
         let steps = min(n, force.count, ref.shape[0] - 1)
         precondition(ref.kind == .f4 && ref.shape[1] == V)
-        try checkRouterPositions(routerAt, steps: steps)
+        return (name, ids, ref, force, steps, try routerRefs(fn, at: routerAt, base: base, steps: steps))
+    }
+    for (name, ids, ref, force, steps, rrefs) in runs {
         m.reset()
         _ = try m.prefill(ids, drafter: nil)
         var labLP = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
@@ -151,7 +154,9 @@ import Metal
         if !misses.isEmpty {
             print("  top-1 differs at (mlx-lm top1 - top2 margin): " + misses.joined(separator: ", "))
         }
-        if let fn { try routerReport(name: name, base: base, at: routerAt, kls: kls, captures: captures, k: fn.K) }
+        if let fn, let rrefs {
+            routerReport(name: name, at: routerAt, kls: kls, captures: captures, refs: rrefs, k: fn.K)
+        }
     }
 }
 
@@ -164,6 +169,11 @@ func routerPositions() throws -> [Int] {
     }
 }
 
+/// `--router-at` given to a command that does not read it.
+func routerAtElsewhere(_ what: String) -> UsageError {
+    UsageError("--router-at: only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
+}
+
 /// The router capture on for `--router-at`: the model's FlashParts, or nil without the option.
 func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
     guard !at.isEmpty else { return nil }
@@ -174,39 +184,39 @@ func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
     return fn
 }
 
-func checkRouterPositions(_ at: [Int], steps: Int) throws {
+/// The reference's router gate logits of `base` (`_router_f32.npy`, `_router.npy`, [rows, L, E] fp32) for
+/// `--router-at`, after checking the positions against the run's `steps`; nil without the capture.
+func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -> (f32: [Float], bf16: [Float])? {
+    guard let fn else { return nil }
     if at.contains(where: { $0 < 1 || $0 > steps }) {
         throw UsageError("--router-at: positions 1…\(steps) (0 is the prefill, not captured)")
     }
+    let L = fn.parts.count, E = fn.E
+    func load(_ tag: String) throws -> [Float] {
+        let a = try NPYArray(contentsOf: URL(fileURLWithPath: base + "_router\(tag).npy"))
+        guard a.kind == .f4, a.shape.count == 3, a.shape[1] == L, a.shape[2] == E, a.shape[0] > at.max()! else {
+            throw UsageError("\(base)_router\(tag).npy: shape \(a.shape), want [> \(at.max()!), \(L), \(E)] f4")
+        }
+        return a.floats()
+    }
+    return (try load("_f32"), try load(""))
 }
 
 /// Per position of `at`: the first layer where ingot's experts differ from the fp32 reference's top-k, with the
 /// reference's margin there against mlx-lm bf16's own logit error (a near-tie when within it), or that they are the
-/// same; the first layer where ingot's router-logit error exceeds mlx-lm bf16's; and each layer's top-k of both.
-/// The reference's gate logits are `<base>_router_f32.npy` and `<base>_router.npy` ([rows, L, E] fp32,
-/// ref/logits_ref.py and ref/qwen4_vision_ref.py with --router).
+/// same; the first differing layer beyond that error, if any; the first layer where ingot's router-logit error
+/// exceeds mlx-lm bf16's; and each layer's top-k of both. `refs`: the reference's gate logits (`routerRefs`).
 func routerReport(
-    name: String, base: String, at: [Int], kls: [Double], captures: [Int: [(experts: [Int], logits: [Float])]], k: Int
-) throws {
-    func load(_ tag: String) throws -> NPYArray {
-        let path = base + "_router\(tag).npy"
-        guard FileManager.default.fileExists(atPath: path) else {
-            throw UsageError("\(path): missing (the reference script's --router writes it)")
-        }
-        return try NPYArray(contentsOf: URL(fileURLWithPath: path))
-    }
-    let f32 = try load("_f32"), bf16 = try load("")
-    let cap0 = captures[at[0]]!, L = cap0.count, E = cap0[0].logits.count
-    for (a, tag) in [(f32, "_f32"), (bf16, "")]
-    where a.kind != .f4 || a.shape.count != 3 || a.shape[1] != L || a.shape[2] != E || a.shape[0] <= at.max()! {
-        throw UsageError("\(base)_router\(tag).npy: shape \(a.shape), want [> \(at.max()!), \(L), \(E)] f4")
-    }
-    let rf = f32.floats(), rb = bf16.floats()
+    name: String, at: [Int], kls: [Double], captures: [Int: [(experts: [Int], logits: [Float])]],
+    refs: (f32: [Float], bf16: [Float]), k: Int
+) {
     for p in at {
         let cap = captures[p]!
+        let L = cap.count, E = cap[0].logits.count
         func row(_ r: [Float], _ l: Int) -> [Float] { Array(r[(p * L + l) * E..<(p * L + l + 1) * E]) }
         let layers = (0..<L).map {
-            RouterLayer(experts: cap[$0].experts, ingot: cap[$0].logits, f32: row(rf, $0), bf16: row(rb, $0))
+            RouterLayer(
+                experts: cap[$0].experts, ingot: cap[$0].logits, f32: row(refs.f32, $0), bf16: row(refs.bf16, $0))
         }
         let v = RouterCompare.verdict(layers, k: k)
         var line = String(format: "router at %@:%d (KL %.3f): ", name, p, kls[p])
@@ -215,6 +225,12 @@ func routerReport(
                 format: "experts differ first at layer %d: reference margin (Kth − K+1th logit) %.4f, "
                     + "mlx-lm bf16 error there %.4f, ingot's %.4f: %@", d.layer, d.margin, d.bf16Error, d.ingotError,
                 d.nearTie ? "near-tie" : "beyond mlx-lm bf16's error")
+            line +=
+                v.beyond.map {
+                    String(
+                        format: "; first differing layer beyond mlx-lm bf16's error: %d (margin %.4f, bf16 error %.4f, "
+                            + "ingot's %.4f)", $0.layer, $0.margin, $0.bf16Error, $0.ingotError)
+                } ?? "; no differing layer beyond mlx-lm bf16's error"
         } else {
             line += "same experts in all \(L) layers"
         }

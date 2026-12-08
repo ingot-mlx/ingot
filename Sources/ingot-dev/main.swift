@@ -57,6 +57,8 @@ runCommand {
     case "vision":
         if args.flags.contains("kl") {
             try cmdVisionKL()
+        } else if args.opts["router-at"] != nil {
+            throw routerAtElsewhere("vision without --kl")
         } else if args.opts["messages"] != nil {
             try cmdVisionMessages()
         } else {
@@ -65,8 +67,9 @@ runCommand {
     // Quality
     case "kl":
         switch args.str("ref", "exact") {
-        case "exact": try cmdKL()
         case "mlx", "mlx-f32": try cmdKLMLX()
+        case let r where args.opts["router-at"] != nil: throw routerAtElsewhere("kl --ref \(r)")
+        case "exact": try cmdKL()
         case "mlx-prefix": try cmdPFKL()
         case let r: try unknown("--ref", r, ["exact", "mlx", "mlx-f32", "mlx-prefix"])
         }

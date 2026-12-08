@@ -16,6 +16,7 @@ import Testing
         #expect(abs(d.bf16Error - 0.05) < 1e-5)
         #expect(abs(d.ingotError - 0.03) < 1e-5)
         #expect(d.nearTie)
+        #expect(v.beyond == nil)
         #expect(v.aboveBF16 == nil)
     }
 
@@ -26,7 +27,20 @@ import Testing
         let d = try #require(v.diff)
         #expect(d.layer == 1)
         #expect(!d.nearTie)
+        #expect(v.beyond == d)
         #expect(v.aboveBF16 == 1)
+    }
+
+    @Test func laterFlipBeyondBF16IsReported() throws {
+        let l1 = RouterLayer(
+            experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.98, 0], bf16: [2, 0.95, 1.0, 0])
+        let l2 = RouterLayer(experts: [0, 2], ingot: [2, 0.97, 0.99, 0], f32: [2, 1, 0.9, 0], bf16: [2, 1, 0.9, 0])
+        let v = RouterCompare.verdict([Self.l0, l1, l2], k: 2)
+        #expect(try #require(v.diff).nearTie)
+        let b = try #require(v.beyond)
+        #expect(b.layer == 2)
+        #expect(abs(b.margin - 0.1) < 1e-5)
+        #expect(!b.nearTie)
     }
 
     @Test func topKBreaksTiesToLowerIndex() {
