@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "image", "image": "vision/chart.png"}, {"type": "video", "video": "vision/videos/counter", "fps": 2.0}, {"type": "text", "text": "Does the highest bar of the chart match any number shown in the video?"}]}], "kwargs": {"enable_thinking": false}, "max_pixels": 4194304}

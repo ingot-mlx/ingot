@@ -156,20 +156,21 @@ ci_fidelity() {
 # fp32 on the CPU, and mlx-lm's qwen4_moe with mRoPE; its Python is CI_REF_PY_QWEN4 with mlx-vlm installed): the
 # preprocessing byte for byte, the tower's relative error per precision regime (VisionTower.Precision: matmuls and q·k
 # compensated up to compensatedMaxPatches patches, chart and multi, ≤ VISION_TOWER_MAX_REL; uncompensated past it,
-# document with 5084 patches, which also takes two matmul chunks, ≤ VISION_TOWER_MAX_REL_LARGE), and the mean KL of
-# the next token over two cases × 64 forced positions (< 0.01). The toy measures 3.9e-5 – 5.5e-5 and 4.2e-4; the real
-# tower, 1.4e-4 – 5.2e-4 compensated (chart 3.3e-4) and 1.7e-3 – 3.8e-3 uncompensated (docs/development.md).
+# document with 5084 patches, which also takes two matmul chunks, ≤ VISION_TOWER_MAX_REL_LARGE; the videos v-counter
+# and v-mixed, compensated, ≤ VISION_TOWER_MAX_REL), and the mean KL of the next token over four cases (two with
+# images, a video, an image and a video) × 64 forced positions (< 0.01). The toy measures 3.9e-5 – 5.5e-5 and 4.2e-4;
+# the real tower, 1.4e-4 – 5.2e-4 compensated (chart 3.3e-4) and 1.7e-3 – 3.8e-3 uncompensated (docs/development.md).
 VISION_TOWER_MAX_REL=4e-4
 VISION_TOWER_MAX_REL_LARGE=1e-3
 fidelity_vision() {
     local model="$TOYDIR/toy-qwen4-moe" out=ref/out/vision-toy c cases=() list="" rel cap
     "$QWEN4_REF_PY" -c 'import mlx_vlm' 2>/dev/null \
         || fail "--toy: CI_REF_PY_QWEN4 has no mlx-vlm (pip install mlx-vlm==0.8.3; see ref/qwen4_vision_ref.py)"
-    for c in chart multi; do list="$list$out/$c.json,"; done
-    for c in chart multi document; do cases+=("cases-vision/$c.json"); done
+    for c in chart multi v-counter v-mixed; do list="$list$out/$c.json,"; done
+    for c in chart multi document v-counter v-mixed; do cases+=("cases-vision/$c.json"); done
     run fid-vision-ref sh -c "cd ref && '$QWEN4_REF_PY' qwen4_ref.py qwen4_vision_ref.py ref --model '$model' \
         --vision '$model/model.safetensors' --case ${cases[*]} --out out/vision-toy --n 64 --f32"
-    for c in chart multi document; do
+    for c in chart multi document v-counter v-mixed; do
         cap=$VISION_TOWER_MAX_REL
         [ "$c" = document ] && cap=$VISION_TOWER_MAX_REL_LARGE
         run "fid-vision-$c" "$DEV" vision --model "$model" --case "$out/$c.json"

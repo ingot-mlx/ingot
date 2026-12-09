@@ -29,6 +29,8 @@
   --temp  [value]
   --top-k  [value]
   --top-p  [value]
+  --video-fps  [value]
+  --video-max-frames  [value]
 
 ## ingot-dev: subcommands
   --version
@@ -135,6 +137,7 @@
   --snapshots  [value]
   --spec-rows  [value]
   --tree  [value]
+  --video-max-pixels  [value]
 
 ## EngineOptions: fields (name: type = default value)
   BenchOptions.copyPolicyUntimed = false

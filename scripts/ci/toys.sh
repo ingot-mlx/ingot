@@ -258,14 +258,18 @@ toy_qwen4() {
 #  - visioncheck: split prefill inside an image, the prefix cache with the same image (hit, = a fresh engine), another
 #    image of the same size (no hit), an agent's turn 2 with a new image, and with/without the drafter, bit by bit,
 #    through ingot serve's request handling;
-#  - goldens: tokens and last prompt logits of two cases (one image; three images over two turns) in
-#    ref/golden/toy-qwen4-moe.vision.json (TOY_WRITE_GOLDEN=1 rewrites them).
+#  - goldens: tokens and last prompt logits of four cases (one image; three images over two turns; a video of 8 frames;
+#    an image and a video) in ref/golden/toy-qwen4-moe.vision.json (TOY_WRITE_GOLDEN=1 rewrites them);
+#  - video files: AVFoundation's frames of an H.264 file against cv2's (the reference's decoder) within a cap (mean
+#    |diff| of the resized uint8 ≤ VISION_VIDEO_MAX_MEAN; measured 0.96 on ref/vision/videos/ball.mp4), checked on the
+#    reference prompt file when ref/out/vision-video-qwen4 has it.
 VISION_JPEG_MAX_MEAN=0.5
+VISION_VIDEO_MAX_MEAN=2
 toy_vision() {
     local model="$TOYDIR/toy-qwen4-moe" gw="" c
     [ "${TOY_WRITE_GOLDEN:-0}" = 1 ] && gw="--write-golden"
     run toy-visioncheck "$DEV" visioncheck --model "$model" --n 32 --expert-cache-gb 0.3 --ple-cache-mb 1
-    for c in chart multi; do
+    for c in chart multi v-counter v-mixed; do
         # shellcheck disable=SC2086  # $gw is a flag or empty
         run "toy-vision-gen-$c" "$DEV" vision --model "$model" --messages "ref/cases-vision/$c.json" --gen 64 \
             --golden ref/golden/toy-qwen4-moe.vision.json $gw --expert-cache-gb 0.3 --ple-cache-mb 1
@@ -282,6 +286,16 @@ toy_vision() {
             || fail "JPEG $c: mean |diff| $mean against PIL (cap $VISION_JPEG_MAX_MEAN)"
         echo "JPEG $c: mean |diff| $mean against PIL (cap $VISION_JPEG_MAX_MEAN)"
     done
+    if [ -f ref/out/vision-video-qwen4/v-ball-mp4.json ]; then
+        step "vision-mp4 (AVFoundation against cv2's FFmpeg)"
+        local vmean
+        vmean=$({ "$DEV" vision --case ref/out/vision-video-qwen4/v-ball-mp4.json 2>&1 || true; } \
+            | sed -n 's/.*mean |diff| \([0-9.]*\),.*/\1/p' | head -n 1)
+        [ -n "$vmean" ] || vmean=0
+        awk -v m="$vmean" -v l="$VISION_VIDEO_MAX_MEAN" 'BEGIN { exit !(m <= l) }' \
+            || fail "MP4: mean |diff| $vmean against cv2 (cap $VISION_VIDEO_MAX_MEAN)"
+        echo "MP4: mean |diff| $vmean against cv2 (cap $VISION_VIDEO_MAX_MEAN)"
+    fi
 }
 # toy-lfm3: lfm3 from LFM3-1.7B's config with only the cuts: the real layers 1-4 (conv, full, conv, sliding), the 7-tap
 # short convolution (LAB_SC_L 7: the generic conv kernels; toy-lfm2 keeps the 3-tap ones, which stay apart under #if

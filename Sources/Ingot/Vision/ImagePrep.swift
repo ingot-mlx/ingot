@@ -319,7 +319,19 @@ public enum ImagePrep {
             height: im.height, width: im.width, factor: cfg.factor, minPixels: cfg.minPixels,
             maxPixels: cfg.maxPixels)
         let r = resizeBicubic(im, width: w, height: h)
+        return patches(
+            frames: [RGBImage](repeating: r, count: cfg.temporalPatch), cfg,
+            original: (im.width, im.height))
+    }
+
+    /// The tower input of `temporalPatch` frames of one size (an image: its frame repeated; a video: one temporal
+    /// group), grid (1, h/ps, w/ps).
+    public static func patches(frames: [RGBImage], _ cfg: VisionPrepConfig, original: (width: Int, height: Int))
+        -> PreparedImage
+    {
+        let r = frames[0], h = r.height, w = r.width
         let ps = cfg.patch, tps = cfg.temporalPatch, ms = cfg.merge
+        precondition(frames.count == tps && frames.allSatisfy { $0.width == w && $0.height == h })
         let gh = h / ps, gw = w / ps
         let row = 3 * tps * ps * ps
         var out = [Float](repeating: 0, count: gh * gw * row)
@@ -339,9 +351,10 @@ public enum ImagePrep {
                         let base = i * row
                         for c in 0..<3 {
                             for t in 0..<tps {
+                                let f = frames[t].pixels
                                 for y in 0..<ps {
                                     for x in 0..<ps {
-                                        let v = r.pixels[((py + y) * w + px + x) * 3 + c]
+                                        let v = f[((py + y) * w + px + x) * 3 + c]
                                         out[base + ((c * tps + t) * ps + y) * ps + x] = lut[c][Int(v)]
                                     }
                                 }
@@ -352,7 +365,6 @@ public enum ImagePrep {
                 }
             }
         }
-        return PreparedImage(
-            grid: (1, gh, gw), patches: out, resized: r, original: (im.width, im.height))
+        return PreparedImage(grid: (1, gh, gw), patches: out, resized: r, original: original)
     }
 }

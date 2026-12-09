@@ -7,6 +7,7 @@ import Metal
 
 /// ingot serve --model org/repo|dir [--port 8090] [--host 127.0.0.1] [--name id] [--max-ctx N] [--snapshots 3]
 ///           [--image-max-pixels 4194304] [--allow-image-urls] [--no-vision]
+///           [--video-fps 2] [--video-max-frames 768] [--video-max-pixels 25165824]
 ///           [--prefix-cache-gb 1] [--prefix-disk 0] [--chunk 2048] [--drafter none] [--mem-limit-gb N]
 ///           [--int8 0|1] [--qk8 0|1] [--copy auto|on|off]
 ///           [--dump-requests DIR] [--route-trace FILE] [--expert-preload 0|1] [--agent-guards on|off]
@@ -194,7 +195,13 @@ import Metal
     let loopback = ["127.0.0.1", "localhost", "::1"].contains(host)
     v.allowURLs = loopback || args.flags.contains("allow-image-urls")
     server.vision = v
-    eng.towerRowBytes = VisionTower.rowBytes(tw.cfg, pixels: v.prep.maxPixels)
+    var vo = VideoServeOptions(directory: dir, config: tw.cfg, image: v.prep)
+    if let x = args.opts["video-fps"].flatMap(Double.init) { vo.prep.fps = x }
+    if let x = args.opts["video-max-frames"].flatMap({ Int($0) }) { vo.prep.maxFrames = x }
+    if let x = args.opts["video-max-pixels"].flatMap({ Int($0) }) { vo.prep.maxPixels = min(x, vo.modelMaxPixels) }
+    server.video = vo
+    // The rows kept for media sent again: the largest of one image at the pixel cap and one video at its cap.
+    eng.towerRowBytes = VisionTower.keptRowBytes(tw.cfg, imagePixels: v.prep.maxPixels, videoPixels: vo.prep.maxPixels)
     print(
         String(
             format: "vision: tower %.2f GB (bf16); images up to %.1f MP (--image-max-pixels; the model's own "

@@ -1,0 +1,1 @@
+{"messages": [{"role": "user", "content": [{"type": "video", "video": "vision/videos/slides", "fps": 2.0}, {"type": "text", "text": "List the slide titles in order."}]}], "kwargs": {"enable_thinking": false}}
