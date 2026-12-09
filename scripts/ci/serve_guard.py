@@ -3,8 +3,8 @@
 
 scripts/ci/serve_guard.py INGOT TOY LOG
 
-Starts `INGOT serve --model TOY --agent-guards on` on a free port and, with a repetition penalty below 1 (it rewards
-repeats, so the toy loops on purpose):
+Starts `INGOT serve --model TOY --agent-guards on` on a port it binds itself (--port 0, read from its ready line) and,
+with a repetition penalty below 1 (it rewards repeats, so the toy loops on purpose):
   1. a greedy request with up to 512 tokens has to stop early with finish_reason "length" and the server log has to
      carry its "guard: token loop" line;
   2. the same request with max_tokens below the cut gives the same ids, a prefix of the first (the guard only stops,
@@ -15,7 +15,7 @@ deliberate token change stops the toy looping on all the prompts, pick another p
 """
 
 import json
-import socket
+import re
 import subprocess
 import sys
 import time
@@ -23,6 +23,9 @@ import urllib.request
 
 PROMPTS = ["Write a haiku about the sea.", "Hola", "List the files in the current directory."]
 MAX_TOKENS = 512
+READY = re.compile(r"listening on http://127\.0\.0\.1:(\d+)/v1")
+# The server start took 25.6 s at a load average above 40 (2.7-4 s idle): ~5x that, and one request's timeout below.
+READY_DEADLINE = 120
 
 
 def fail(msg):
@@ -30,33 +33,30 @@ def fail(msg):
     sys.exit(1)
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def main():
     ingot, toy, log_path = sys.argv[1:4]
-    port = free_port()
-    url = f"http://127.0.0.1:{port}"
     t0 = time.time()
     log = open(log_path, "w")
     srv = subprocess.Popen(
-        [ingot, "serve", "--model", toy, "--port", str(port), "--agent-guards", "on", "--prefix-disk", "0",
+        [ingot, "serve", "--model", toy, "--port", "0", "--agent-guards", "on", "--prefix-disk", "0",
          "--expert-preload", "0"],
         stdout=log, stderr=subprocess.STDOUT)
     try:
-        for _ in range(300):
-            if srv.poll() is not None:
-                fail(f"ingot serve exited with {srv.returncode} before answering /health (see {log_path})")
-            try:
-                urllib.request.urlopen(url + "/health", timeout=1).read()
+        while True:
+            with open(log_path) as f:
+                m = READY.search(f.read())
+            waited = time.time() - t0
+            if m:
                 break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            fail(f"ingot serve did not answer /health in 300 polls (see {log_path})")
+            if srv.poll() is not None:
+                fail(f"ingot serve exited with {srv.returncode} after {waited:.1f} s, before its ready line "
+                     f"(see {log_path})")
+            if waited > READY_DEADLINE:
+                fail(f"ingot serve printed no ready line in {waited:.1f} s (deadline {READY_DEADLINE} s; "
+                     f"see {log_path})")
+            time.sleep(0.05)
+        url = f"http://127.0.0.1:{m.group(1)}"
+        urllib.request.urlopen(url + "/health", timeout=10).read()
         ready = time.time() - t0
 
         def post(body):

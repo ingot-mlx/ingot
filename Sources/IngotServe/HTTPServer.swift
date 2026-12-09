@@ -97,6 +97,9 @@ public final class HTTPServer: @unchecked Sendable {
         self.handler = handler
     }
 
+    /// The port it is listening on (with port 0, the one the system chose); nil until it is ready.
+    public var port: UInt16? { listener.port?.rawValue }
+
     public func start(ready: @escaping @Sendable (Error?) -> Void) {
         listener.stateUpdateHandler = { st in
             switch st {

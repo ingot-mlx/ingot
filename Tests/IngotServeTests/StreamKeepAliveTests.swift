@@ -27,7 +27,7 @@ struct StreamKeepAliveTests {
             }
         }
         for await e in ready { if let e { throw e } }
-        let port = try #require(server.listener.port?.rawValue)
+        let port = try #require(server.port)
         defer { server.listener.cancel() }
 
         let t0 = Date()
