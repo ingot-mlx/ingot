@@ -189,7 +189,8 @@ func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
 func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -> (f32: [Float], bf16: [Float])? {
     guard let fn else { return nil }
     if at.contains(where: { $0 < 1 || $0 > steps }) {
-        throw UsageError("--router-at: positions 1…\(steps) (0 is the prefill, not captured)")
+        let name = URL(fileURLWithPath: base).lastPathComponent
+        throw UsageError("--router-at: \(name) has positions 1…\(steps) (0 is the prefill, not captured)")
     }
     let L = fn.parts.count, E = fn.E
     func load(_ tag: String) throws -> [Float] {

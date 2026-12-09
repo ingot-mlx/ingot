@@ -30,6 +30,7 @@ are not exact fp32 (relative error ~1e-4 against float64, 3e-7 on the CPU), whic
 being measured in the tower.
 --router (modes ref and logits): also each MoE layer's gate logits per row (`<case>_router*.npy`, fp32 [rows, L, E],
 the rows of `<case>_logits*.npy`) for ingot-dev vision --kl --router-at.
+--force-router FILE (mode logits): those rows' routers pick those experts, as logits_ref.py's --force-router.
 """
 import argparse
 import hashlib
@@ -48,7 +49,7 @@ from mlx_vlm.models.qwen3_vl.vision import VisionModel
 from mlx_vlm.models.qwen4_moe.config import VisionConfig
 from PIL import Image, ImageOps
 
-from logits_ref import record_router
+from logits_ref import force_router, record_router
 
 IMAGE_PAD, VIDEO_PAD = 248056, 248057  # Qwen4's; main() takes the model's own from its config.json
 EOS = {248044, 248046}
@@ -374,7 +375,8 @@ def run_case(a, case_path, tower, model):
         return
     force = json.load(open(a.force))["ids"][: a.n]
     rows = [np.array(logits[0, -1].astype(mx.float32))]
-    for t in force:
+    for j, t in enumerate(force, 1):
+        a.arm(j)
         rows.append(np.array(model(mx.array([[t]]), cache=cache)[0, -1].astype(mx.float32)))
         if a.take:
             routers.append(a.take())
@@ -399,8 +401,12 @@ def main():
     ap.add_argument("--chunk", type=int, default=2048)
     ap.add_argument("--router", action="store_true",
                     help="modes ref and logits: also the router gate logits per row (_router[_f32].npy)")
+    ap.add_argument("--force-router", metavar="FILE",
+                    help="mode logits: JSON {row: {layer: [experts]}}: those rows pick these experts (ingot's)")
     a = ap.parse_args()
-    a.take = None
+    a.take, a.arm = None, lambda r: None
+    if a.force_router and a.mode != "logits":
+        ap.error("--force-router: mode logits only")
     global IMAGE_PAD, VIDEO_PAD, EOS
     cfg = json.load(open(os.path.join(os.path.expanduser(a.model), "config.json")))
     IMAGE_PAD = cfg.get("image_token_id", IMAGE_PAD)
@@ -416,6 +422,12 @@ def main():
         if a.f32:
             model.set_dtype(mx.float32)
         patch_mrope(model)
+        if a.force_router:
+            steps = len(json.load(open(a.force))["ids"][: a.n])
+            try:
+                a.arm = force_router(model, json.load(open(a.force_router)), steps)
+            except ValueError as e:
+                ap.error(str(e))
         if a.router:
             a.take = record_router(model)
     for c in a.case:

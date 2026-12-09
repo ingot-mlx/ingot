@@ -43,7 +43,9 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   layer where the experts differ with the reference gap between the experts ingot exchanged (and the Kth − K+1th
   margin) against mlx-lm bf16's own router error, the first differing layer beyond that error, and the first layer
   where ingot's router error exceeds mlx-lm bf16's. The references come from `ref/logits_ref.py --router`
-  and `ref/qwen4_vision_ref.py --router`; `ref/kl_npy.py --at P,…` gives mlx-lm bf16's own KL at those positions.
+  and `ref/qwen4_vision_ref.py --router`; `ref/kl_npy.py --at P,…` gives mlx-lm bf16's own KL at those positions;
+  `--force-router FILE` in both reference scripts forces chosen experts per row and layer, to tell a flip carried by
+  earlier near-ties from one at its own layer.
 
 ### Changed
 
