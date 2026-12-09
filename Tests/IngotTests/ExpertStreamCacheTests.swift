@@ -192,6 +192,14 @@ import Testing
         s.enqueue(ExpertStream.Job(value: v, layer: 0, kind: .custom(work: work)))
         s.event.signaledValue = v
         while s.event.signaledValue < v + 1 { usleep(100) }
+        recorded(s)
+    }
+
+    /// The thread records an answer's wait after signaling it: a `.sync` job queued behind it runs once that is done.
+    static func recorded(_ s: ExpertStream) {
+        let done = DispatchSemaphore(value: 0)
+        s.enqueue(ExpertStream.Job(value: 0, layer: 0, kind: .sync(work: { done.signal() })))
+        done.wait()
     }
 
     @Test func testLongestAnswerTakesAndResets() throws {
@@ -219,6 +227,7 @@ import Testing
         usleep(50000)
         s.event.signaledValue = v
         while s.event.signaledValue < v + 1 { usleep(100) }
+        Self.recorded(s)
         let ms = s.takeLongestWaits().longest
         #expect(ms >= 3 && ms < 50, "\(ms) ms")
     }
