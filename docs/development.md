@@ -177,8 +177,10 @@ references):
     (relative error ingot 2.3e-3, bf16 3.7e-3, from 4.6e-3 and 3.8e-3). The KL does not fall (1.144, forced bf16's
     0.085): it comes from later layers, a near-tie at 20 and layer 39 beyond bf16's error, which stays with ingot's
     experts forced in rows 1 to 6, layers 0 to 38, all then the same (gap 0.465, bf16 error 0.230, ingot's 0.649; KL
-    0.657, forced bf16's 0.132); only the 751 prefill rows, which ingot does not capture, are left unforced. Layer
-    39 is left open.
+    0.657, forced bf16's 0.132). It is drift from the prompt's rows: with ingot's experts also forced in the 751
+    prompt rows and rows 1 to 5, all 40 layers (`--router-spec`; 1721 prompt row-layers swapped in fp32, 12331 in
+    bf16), row 6's layer 39, left unforced, takes ingot's experts, every layer of rows 1 to 6 is the same (layer 39's
+    relative error ingot 4.1e-4, bf16 2.1e-3) and the KL at 6 falls to 0.000 (forced bf16's 0.0005).
   - `chat` 35 (KL 0.001, mlx-lm bf16 0.0008): layer 22 is the first differing layer (gap 0.0467, bf16 error 0.0392,
     ingot's 0.0539) with layers 0 to 21 the same, but every earlier row has flips: near-ties, and two beyond bf16's
     error, row 11 layer 20 (gap 0.3185, bf16 error 0.2858, ingot's 0.2635) and row 18 layer 7 (gap 0.0362, bf16
