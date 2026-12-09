@@ -59,6 +59,7 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
 
 ### Fixed
 
+- `ingot serve --port 0` printed port 0 in its `listening on` line; it now prints the port the system chose.
 - Vision tower scratch: a tower whose output is wider than its MLP and merger (a toy's) overflowed a buffer on images
   of more than 4096 patches. Real checkpoints were not affected.
 - `ingot serve` with experts on the SSD (Qwen4) no longer answers HTTP 500 with `kIOGPUCommandBufferCallbackErrorTimeout`
