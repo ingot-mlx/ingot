@@ -19,7 +19,8 @@ MODE:
           image and fp32 patches of each image: what ingot's preprocessing must give bit for bit.
   tower   the tower's output per image (fp32 [tokens, 2048]).
   gen     greedy continuation (--n), as gen_ref.py.
-  logits  logits of the last prompt row and --n forced steps (fp32 [n + 1, V]) for ingot-dev kl.
+  logits  logits of the last prompt row and --n forced steps (fp32 [n + 1, V]) for ingot-dev kl: the ids of --force,
+          by default <out>/<case>_gen_f32.json (mode ref --f32 writes it; what ingot-dev vision --kl forces).
   ref     prompt + tower + gen, with the greedy's own logits (`<case>_logits*.npy`): what ingot-dev vision --kl
           reads. Several --case files in one process (the model loads once).
 CASE.json: {"messages": [...OpenAI-style, image parts as {"type": "image", "image": "path"}...],
@@ -30,7 +31,8 @@ are not exact fp32 (relative error ~1e-4 against float64, 3e-7 on the CPU), whic
 being measured in the tower.
 --router (modes ref and logits): also each MoE layer's gate logits per row (`<case>_router*.npy`, fp32 [rows, L, E],
 the rows of `<case>_logits*.npy`) for ingot-dev vision --kl --router-at.
---force-router FILE (mode logits): those rows' routers pick those experts, as logits_ref.py's --force-router.
+--force-router FILE (mode logits): those rows' routers pick those experts, as logits_ref.py's --force-router (rows
+1… the steps, 0 the prompt's last row, -k the row k before it).
 """
 import argparse
 import hashlib
@@ -347,6 +349,7 @@ def run_case(a, case_path, tower, model):
     cache = make_prompt_cache(model)
     logits = None
     for s in range(0, len(ids), a.chunk):
+        a.arm(s - (len(ids) - 1), len(ids[s:s + a.chunk]))
         logits = model(mx.array(ids[s:s + a.chunk])[None], cache=cache, input_embeddings=emb[:, s:s + a.chunk])
         mx.eval(logits)
     # --router: the gate logits of each row next to its logits row (_router{tag}.npy, [rows, L, E]).
@@ -373,10 +376,10 @@ def run_case(a, case_path, tower, model):
                         np.stack(routers[:len(out)]).astype(np.float32))
         print(name, "gen", len(out), flush=True)
         return
-    force = json.load(open(a.force))["ids"][: a.n]
+    force = json.load(open(force_file(a, case_path)))["ids"][: a.n]
     rows = [np.array(logits[0, -1].astype(mx.float32))]
     for j, t in enumerate(force, 1):
-        a.arm(j)
+        a.arm(j, 1)
         rows.append(np.array(model(mx.array([[t]]), cache=cache)[0, -1].astype(mx.float32)))
         if a.take:
             routers.append(a.take())
@@ -384,6 +387,12 @@ def run_case(a, case_path, tower, model):
     if a.take:
         np.save(os.path.join(a.out, f"{name}_router{tag}.npy"), np.stack(routers).astype(np.float32))
     print(name, "logits", len(rows), flush=True)
+
+
+def force_file(a, case_path):
+    """Mode logits: the gen json whose ids are forced: --force, or <out>/<case>_gen_f32.json."""
+    name = os.path.splitext(os.path.basename(case_path))[0]
+    return a.force or os.path.join(a.out, f"{name}_gen_f32.json")
 
 
 def main():
@@ -397,16 +406,21 @@ def main():
     ap.add_argument("--n", type=int, default=64)
     ap.add_argument("--f32", action="store_true")
     ap.add_argument("--tower-bits", type=int, default=0)
-    ap.add_argument("--force", help="gen json whose ids are forced (logits mode)")
+    ap.add_argument("--force", help="gen json whose ids are forced (logits mode; default <out>/<case>_gen_f32.json)")
     ap.add_argument("--chunk", type=int, default=2048)
     ap.add_argument("--router", action="store_true",
                     help="modes ref and logits: also the router gate logits per row (_router[_f32].npy)")
     ap.add_argument("--force-router", metavar="FILE",
                     help="mode logits: JSON {row: {layer: [experts]}}: those rows pick these experts (ingot's)")
     a = ap.parse_args()
-    a.take, a.arm = None, lambda r: None
+    a.take, a.arm = None, lambda first, n: None
     if a.force_router and a.mode != "logits":
         ap.error("--force-router: mode logits only")
+    if a.mode == "logits":
+        for c in a.case:
+            f = force_file(a, c)
+            if not os.path.exists(f):
+                ap.error(f"logits: no {f}" + ("" if a.force else " and no --force (mode ref --f32 writes it)"))
     global IMAGE_PAD, VIDEO_PAD, EOS
     cfg = json.load(open(os.path.join(os.path.expanduser(a.model), "config.json")))
     IMAGE_PAD = cfg.get("image_token_id", IMAGE_PAD)
@@ -423,7 +437,7 @@ def main():
             model.set_dtype(mx.float32)
         patch_mrope(model)
         if a.force_router:
-            steps = len(json.load(open(a.force))["ids"][: a.n])
+            steps = len(json.load(open(force_file(a, a.case[0])))["ids"][: a.n])
             try:
                 a.arm = force_router(model, json.load(open(a.force_router)), steps)
             except ValueError as e:

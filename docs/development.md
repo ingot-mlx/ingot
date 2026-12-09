@@ -196,9 +196,12 @@ The scripts, in `ref/`:
 - `logits_ref.py [--f32]`, `prefix_ref.py`: logits for `ingot-dev kl --ref mlx|mlx-f32|mlx-prefix`.
   `logits_ref.py --router` (and `qwen4_vision_ref.py --router`) also records each MoE layer's gate logits per row,
   `<prompt>_router[_f32].npy` [rows, L, E], for `--router-at`. `--force-router FILE` (JSON `{row: {layer: [experts]}}`,
-  rows from 1; `qwen4_vision_ref.py` in mode `logits` only) makes those rows' routers pick those experts (ingot's, from
-  the report's lines), swapping gate logits: the reference to run `--router-at` against, to tell drift from a flip
-  at its own layer.
+  rows 1… the steps, 0 the prompt's last row and -k the row k before it; `qwen4_vision_ref.py` in mode `logits` only)
+  makes those rows' routers pick those experts, swapping gate logits: the reference to run `--router-at` against, to
+  tell drift from a flip at its own layer. `ingot-dev kl --ref mlx|mlx-f32` and `vision --kl` with `--router-spec DIR`
+  write ingot's experts at every prompt row and step as such a file (`DIR/<prompt or case>_router_spec.json`).
+  `qwen4_vision_ref.py logits` forces the ids of `--force`, by default `<out>/<case>_gen_f32.json` (what `vision --kl`
+  forces; mode `ref --f32` writes it).
 - `serve_check.py`: with `ingot serve` running, the same tokens as `ingot-dev gen` with the server's defaults.
 - `tok_ref.py`, `serve_ref.py`, `tool_ref.py`: vectors for the tokenizer, template and tool-call tests.
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the

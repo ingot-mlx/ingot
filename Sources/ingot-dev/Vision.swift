@@ -271,7 +271,8 @@ import IngotServe
         ctx: ctx, store: store, config: cfg, maxCtx: (lens.max() ?? 0) + n + 64, options: try engineOptions(cfg))
     let tower = try VisionTower(ctx: ctx, store: store, config: vc)
     let V = m.vocab
-    let fn = try routerCapture(m, routerAt)
+    let specDir = args.opts["router-spec"]
+    let fn = try routerCapture(m, routerAt, spec: specDir != nil)
     // With --router-at, every case's positions and router files before any run.
     let rrefs = try cases.map { c in
         let stem = URL(fileURLWithPath: c).deletingPathExtension().path
@@ -337,11 +338,15 @@ import IngotServe
         _ = try m.prefill(ids, drafter: nil)
         m.attachImageRows(prompt: ids.count, [])
         var lab = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
-        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:]
+        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:], specSteps: [[[Int]]] = []
         for i in 0..<steps {
             _ = try m.stepLogits(force[i])
             lab.append(logp(m.logits.contents().bindMemory(to: Float.self, capacity: V)))
             if let fn, routerAt.contains(i + 1) { captures[i + 1] = fn.capturedRouter() }
+            if let fn, specDir != nil { specSteps.append(fn.capturedRouter().map(\.experts)) }
+        }
+        if let fn, let specDir {
+            try writeRouterSpec(fn, prompt: ids.count, steps: specSteps, dir: specDir, name: name)
         }
         var kls: [Double] = [], agree = 0
         ref.data.withUnsafeBytes { raw in
