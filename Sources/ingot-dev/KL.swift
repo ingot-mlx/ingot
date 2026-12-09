@@ -202,7 +202,11 @@ func writeRouterSpec(_ fn: FlashParts, prompt: Int, steps: [[[Int]]], dir: Strin
     let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name)_router_spec.json")
     let enc = JSONEncoder()
     enc.outputFormatting = .sortedKeys
-    let spec = RouterCompare.forceSpec(prefill: fn.capturedPrefillRouter(rows: prompt), steps: steps)
+    // The prefill's capture: per layer, K experts by rank per absolute position.
+    let per = fn.routerCapture!.prefill.map { $0.contents().bindMemory(to: UInt32.self, capacity: $0.length / 4) }
+    let K = fn.K
+    let prefill = (0..<prompt).map { r in per.map { p in (0..<K).map { Int(p[r * K + $0]) } } }
+    let spec = RouterCompare.forceSpec(prefill: prefill, steps: steps)
     try enc.encode(spec).write(to: url)
     print("router spec: \(url.path) (\(prompt) prompt rows, \(steps.count) steps, \(fn.parts.count) layers)")
 }

@@ -130,28 +130,17 @@ public final class FlashParts {
     /// Qwen4 MoE: the shared expert gate's logits [rows, 64] before they go to column E of `logitsR`.
     let sgl: MTLBuffer
     /// Per layer, a copy of row 0's router logits (`logitsR`, routerN floats) and chosen experts (`inds`, K) of the
-    /// last round, for ingot-dev's `--router-at`, and the chosen experts of every prefill row by absolute position
-    /// (`prefill`, K per row; empty without prefill rows); nil (nothing encoded) unless `captureRouter()`.
+    /// last round, for ingot-dev's `--router-at`, and the experts of each prefill position (`prefill`, K per row, empty
+    /// without `prefillRows`; `--router-spec`); nil (nothing encoded) unless `captureRouter()`.
     public private(set) var routerCapture: (logits: [MTLBuffer], experts: [MTLBuffer], prefill: [MTLBuffer])?
 
-    /// Turns the router capture on: one pair of buffers per layer, and with `prefillRows` > 0 one more per layer for
-    /// the experts of prefill positions 0..<prefillRows (ingot-dev's `--router-spec`; K a multiple of 4, whole
-    /// 16-byte words per row).
+    /// Turns the router capture on: per layer, two buffers and one of `prefillRows` × K experts (K a multiple of 4).
     public func captureRouter(prefillRows: Int = 0) {
-        precondition(prefillRows == 0 || K % 4 == 0)
         routerCapture = (
             parts.map { _ in ctx.buffer(length: routerN * 4) },
             parts.map { _ in ctx.buffer(length: (K * 4 + 15) / 16 * 16) },
             prefillRows == 0 ? [] : parts.map { _ in ctx.buffer(length: prefillRows * K * 4) }
         )
-    }
-
-    /// The prefill's experts of positions 0..<n: [row][layer] → its K experts by rank (empty without the capture).
-    public func capturedPrefillRouter(rows n: Int) -> [[[Int]]] {
-        guard let rc = routerCapture, !rc.prefill.isEmpty else { return [] }
-        let per = rc.prefill.map { $0.contents().bindMemory(to: UInt32.self, capacity: $0.length / 4) }
-        precondition(n * K * 4 <= rc.prefill[0].length)
-        return (0..<n).map { r in per.map { p in (0..<K).map { Int(p[r * K + $0]) } } }
     }
 
     /// The last round's row 0 per layer: its K experts by rank and its E router logits (empty without the capture).
