@@ -12,7 +12,7 @@ ci_build
 warns=$(build_warnings "$LOG_DIR/build.log")
 if [ -n "$warns" ]; then
     printf '== build warnings (%d distinct, up to 15 below; a path outside Sources/ is the toolchain, SDK, linker or environment)\n' "$(echo "$warns" | wc -l)"
-    echo "$warns" | head -n 15
+    echo "$warns" | sed -n 1,15p   # not head: it would SIGPIPE echo under pipefail when there are many warnings
     fail "the build gives warnings (see $LOG_DIR/build.log)"
 fi
 
