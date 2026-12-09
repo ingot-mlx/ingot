@@ -201,6 +201,9 @@ extension HybridModel {
         }
         try fn.hcMix(e, lp.hcF, rows: r, padded: M, injectFirst: true)
         try fn.encodeMoEFront(e, lp, rows: r, padded: M, prefill: true)
+        if let rc = fn.routerCapture, !rc.prefill.isEmpty {
+            try copyBytes(e, fn.inds, rc.prefill[i], bytes: r * fn.K * 4, dstOffset: g.p0s[c] * fn.K * 4)
+        }
         let smapOff = i * fn.E * 4, arena = es.arenas[0]
         if g.bulk {
             // The CPU is already fetching (ahead) what the layer is missing; wait once per group.
@@ -217,13 +220,17 @@ extension HybridModel {
         return e
     }
 
-    /// Copies the first `dst.length` bytes of `src` into `dst` (whole words: bit-exact, whatever the type).
-    func copyBytes(_ e: MTLComputeCommandEncoder, _ src: MTLBuffer, _ dst: MTLBuffer) throws {
-        precondition(dst.length % 16 == 0 && src.length >= dst.length)
-        var n4 = UInt32(dst.length / 16)
+    /// Copies the first `bytes` bytes of `src` (default `dst.length`) into `dst` at `dstOffset` (whole 16-byte words:
+    /// bit-exact, whatever the type).
+    func copyBytes(
+        _ e: MTLComputeCommandEncoder, _ src: MTLBuffer, _ dst: MTLBuffer, bytes: Int? = nil, dstOffset: Int = 0
+    ) throws {
+        let n = bytes ?? dst.length
+        precondition(n % 16 == 0 && dstOffset % 16 == 0 && dstOffset + n <= dst.length && src.length >= n)
+        var n4 = UInt32(n / 16)
         e.setComputePipelineState(try ctx.pipeline("copy_u32"))
         e.setBuffer(src, offset: 0, index: 0)
-        e.setBuffer(dst, offset: 0, index: 1)
+        e.setBuffer(dst, offset: dstOffset, index: 1)
         e.setBytes(&n4, length: 4, index: 2)
         e.dispatchThreads(
             MTLSize(width: Int(n4), height: 1, depth: 1),

@@ -130,14 +130,16 @@ public final class FlashParts {
     /// Qwen4 MoE: the shared expert gate's logits [rows, 64] before they go to column E of `logitsR`.
     let sgl: MTLBuffer
     /// Per layer, a copy of row 0's router logits (`logitsR`, routerN floats) and chosen experts (`inds`, K) of the
-    /// last round, for ingot-dev's `--router-at`; nil (nothing encoded) unless `captureRouter()`.
-    public private(set) var routerCapture: (logits: [MTLBuffer], experts: [MTLBuffer])?
+    /// last round, for ingot-dev's `--router-at`, and the experts of each prefill position (`prefill`, K per row, empty
+    /// without `prefillRows`; `--router-spec`); nil (nothing encoded) unless `captureRouter()`.
+    public private(set) var routerCapture: (logits: [MTLBuffer], experts: [MTLBuffer], prefill: [MTLBuffer])?
 
-    /// Turns the router capture on: one pair of buffers per layer.
-    public func captureRouter() {
+    /// Turns the router capture on: per layer, two buffers and one of `prefillRows` × K experts (K a multiple of 4).
+    public func captureRouter(prefillRows: Int = 0) {
         routerCapture = (
             parts.map { _ in ctx.buffer(length: routerN * 4) },
-            parts.map { _ in ctx.buffer(length: (K * 4 + 15) / 16 * 16) }
+            parts.map { _ in ctx.buffer(length: (K * 4 + 15) / 16 * 16) },
+            prefillRows == 0 ? [] : parts.map { _ in ctx.buffer(length: prefillRows * K * 4) }
         )
     }
 

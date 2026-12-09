@@ -55,6 +55,12 @@ import Testing
         #expect(!d.nearTie)
     }
 
+    /// --router-spec: prompt rows end at row 0 (the last prompt row, logits row 0), steps start at row 1.
+    @Test func forceSpecRowsEndAtZero() {
+        let spec = RouterCompare.forceSpec(prefill: [[[1, 2]], [[3, 4]]], steps: [[[5, 6]]])
+        #expect(spec == ["-1": ["0": [1, 2]], "0": ["0": [3, 4]], "1": ["0": [5, 6]]])
+    }
+
     @Test func topKBreaksTiesToLowerIndex() {
         #expect(RouterCompare.topK([1, 2, 2, 0], 2) == [1, 2])
         #expect(RouterCompare.topK([0.5, 3, 1, 3], 3) == [1, 3, 2])

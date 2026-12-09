@@ -177,8 +177,10 @@ references):
     (relative error ingot 2.3e-3, bf16 3.7e-3, from 4.6e-3 and 3.8e-3). The KL does not fall (1.144, forced bf16's
     0.085): it comes from later layers, a near-tie at 20 and layer 39 beyond bf16's error, which stays with ingot's
     experts forced in rows 1 to 6, layers 0 to 38, all then the same (gap 0.465, bf16 error 0.230, ingot's 0.649; KL
-    0.657, forced bf16's 0.132); only the 751 prefill rows, which ingot does not capture, are left unforced. Layer
-    39 is left open.
+    0.657, forced bf16's 0.132). It is drift from the prompt's rows: with ingot's experts also forced in the 751
+    prompt rows and rows 1 to 5, all 40 layers (`--router-spec`; 1721 prompt row-layers swapped in fp32, 12331 in
+    bf16), row 6's layer 39, left unforced, takes ingot's experts, every layer of rows 1 to 6 is the same (layer 39's
+    relative error ingot 4.1e-4, bf16 2.1e-3) and the KL at 6 falls to 0.000 (forced bf16's 0.0005).
   - `chat` 35 (KL 0.001, mlx-lm bf16 0.0008): layer 22 is the first differing layer (gap 0.0467, bf16 error 0.0392,
     ingot's 0.0539) with layers 0 to 21 the same, but every earlier row has flips: near-ties, and two beyond bf16's
     error, row 11 layer 20 (gap 0.3185, bf16 error 0.2858, ingot's 0.2635) and row 18 layer 7 (gap 0.0362, bf16
@@ -196,9 +198,12 @@ The scripts, in `ref/`:
 - `logits_ref.py [--f32]`, `prefix_ref.py`: logits for `ingot-dev kl --ref mlx|mlx-f32|mlx-prefix`.
   `logits_ref.py --router` (and `qwen4_vision_ref.py --router`) also records each MoE layer's gate logits per row,
   `<prompt>_router[_f32].npy` [rows, L, E], for `--router-at`. `--force-router FILE` (JSON `{row: {layer: [experts]}}`,
-  rows from 1; `qwen4_vision_ref.py` in mode `logits` only) makes those rows' routers pick those experts (ingot's, from
-  the report's lines), swapping gate logits: the reference to run `--router-at` against, to tell drift from a flip
-  at its own layer.
+  rows 1… the steps, 0 the prompt's last row and -k the row k before it, which need `"prompt"`: the prompt's length;
+  `qwen4_vision_ref.py` in mode `logits` only) makes those rows' routers pick those experts, swapping gate logits:
+  the reference to run `--router-at` against, to tell drift from a flip at its own layer. `ingot-dev kl --ref mlx|mlx-f32` and `vision --kl` with `--router-spec DIR`
+  write ingot's experts at every prompt row and step as such a file (`DIR/<prompt or case>_router_spec.json`).
+  `qwen4_vision_ref.py logits` forces the ids of `--force`, by default `<out>/<case>_gen_f32.json` (what `vision --kl`
+  forces; mode `ref --f32` writes it).
 - `serve_check.py`: with `ingot serve` running, the same tokens as `ingot-dev gen` with the server's defaults.
 - `tok_ref.py`, `serve_ref.py`, `tool_ref.py`: vectors for the tokenizer, template and tool-call tests.
 - `kl_pair.py`, `toy_long_prompt.py`, `ttft_turn2.py`: by-hand tools: the KL between two logits files, a long prompt for the
