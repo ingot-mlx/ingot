@@ -79,7 +79,8 @@ import Metal
 /// ref/logits_ref.py in ref/out/<--gen>/<prompt>_logits.npy, default the model's genRefSet; mlx-lm's bf16 output),
 /// plus the top-1 agreement. It serves models without a drafter, where `--check` cannot compare two exact ingot paths.
 /// `--ref mlx-f32`: against mlx-lm with fp32 activations (logits_ref.py --f32), the precision reference.
-/// `--router-at P,…`: the router report at those decode positions (`routerReport`).
+/// `--router-at P,…`: the router report at those decode positions (`routerReport`). `--router-spec DIR`: ingot's
+/// experts at every prompt row and step as a `--force-router` file (`writeRouterSpec`).
 @MainActor func cmdKLMLX() throws {
     let model = try args.required("model", modelHelp)
     let names = args.str("prompts", "chat,512").split(separator: ",").map(String.init)
@@ -93,7 +94,8 @@ import Metal
         ctx: ctx, store: try SafetensorsStore(directory: dir), config: cfg, maxCtx: maxCtx,
         options: try engineOptions(cfg))
     let V = m.vocab
-    let fn = try routerCapture(m, routerAt)
+    let specDir = try routerSpecDir()
+    let fn = try routerCapture(m, routerAt, spec: specDir != nil)
     func logp(_ p: UnsafePointer<Float>) -> [Double] {
         var mx = -Double.infinity
         for i in 0..<V { mx = max(mx, Double(p[i])) }
@@ -116,11 +118,15 @@ import Metal
         m.reset()
         _ = try m.prefill(ids, drafter: nil)
         var labLP = [logp(m.logits.contents().bindMemory(to: Float.self, capacity: V))]
-        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:]
+        var captures: [Int: [(experts: [Int], logits: [Float])]] = [:], specSteps: [[[Int]]] = []
         for i in 0..<steps {
             _ = try m.stepLogits(force[i])
             labLP.append(logp(m.logits.contents().bindMemory(to: Float.self, capacity: V)))
             if let fn, routerAt.contains(i + 1) { captures[i + 1] = fn.capturedRouter() }
+            if let fn, specDir != nil { specSteps.append(fn.capturedRouter().map(\.experts)) }
+        }
+        if let fn, let specDir {
+            try writeRouterSpec(fn, prompt: ids.count, steps: specSteps, dir: specDir, name: name)
         }
         var kls: [Double] = [], agree = 0, sig = 0.0, err = 0.0
         var misses: [String] = []  // positions with a different top-1 and mlx-lm's top1 − top2 margin there
@@ -169,25 +175,60 @@ func routerPositions() throws -> [Int] {
     }
 }
 
-/// `--router-at` given to a command that does not read it.
-func routerAtElsewhere(_ what: String) -> UsageError {
-    UsageError("--router-at: only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
+/// `--router-at` or `--router-spec` given.
+var routerOptionGiven: Bool { args.opts["router-at"] != nil || args.opts["router-spec"] != nil }
+
+/// `--router-at` or `--router-spec` given to a command that does not read them.
+func routerOptionElsewhere(_ what: String) -> UsageError {
+    let opt = args.opts["router-at"] != nil ? "--router-at" : "--router-spec"
+    return UsageError("\(opt): only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
 }
 
-/// The router capture on for `--router-at`: the model's FlashParts, or nil without the option.
-func routerCapture(_ m: HybridModel, _ at: [Int]) throws -> FlashParts? {
-    guard !at.isEmpty else { return nil }
-    guard let fn = m.fn else {
-        throw UsageError("--router-at: only models whose router runs in FlashParts (Qwen4 MoE, Flash-Next)")
+/// `--router-spec DIR`: the directory, checked before any run (the file is written after it); nil without.
+func routerSpecDir() throws -> String? {
+    guard let d = args.opts["router-spec"] else { return nil }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue else {
+        throw UsageError("--router-spec: \(d) is not a directory")
     }
-    fn.captureRouter()
+    return d
+}
+
+/// The router capture on for `--router-at` and `--router-spec` (`spec`, which also captures the prompt rows): the
+/// model's FlashParts, or nil without either option.
+func routerCapture(_ m: HybridModel, _ at: [Int], spec: Bool) throws -> FlashParts? {
+    guard !at.isEmpty || spec else { return nil }
+    let opt = at.isEmpty ? "--router-spec" : "--router-at"
+    guard let fn = m.fn else {
+        throw UsageError("\(opt): only models whose router runs in FlashParts (Qwen4 MoE, Flash-Next)")
+    }
+    if spec && fn.K % 4 != 0 {
+        throw UsageError("--router-spec: models with a multiple of 4 experts per token (this one: \(fn.K))")
+    }
+    fn.captureRouter(prefillRows: spec ? m.maxCtx : 0)
     return fn
+}
+
+/// `--router-spec DIR`: ingot's experts at the `prompt` rows (the prefill's capture) and at each step (`steps`,
+/// [step][layer] → experts) into `DIR/<name>_router_spec.json`, the `--force-router` file of ref/logits_ref.py and
+/// ref/qwen4_vision_ref.py (`RouterCompare.forceSpec`: prompt rows up to 0, steps from 1), with `"prompt"`: its length.
+func writeRouterSpec(_ fn: FlashParts, prompt: Int, steps: [[[Int]]], dir: String, name: String) throws {
+    let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name)_router_spec.json")
+    // The prefill's capture: per layer, K experts by rank per absolute position.
+    let per = fn.routerCapture!.prefill.map { $0.contents().bindMemory(to: UInt32.self, capacity: $0.length / 4) }
+    let K = fn.K
+    let prefill = (0..<prompt).map { r in per.map { p in (0..<K).map { Int(p[r * K + $0]) } } }
+    // The prompt's length next to the rows: rows ≤ 0 count from its last row (the reference scripts check it).
+    var spec: [String: Any] = RouterCompare.forceSpec(prefill: prefill, steps: steps)
+    spec["prompt"] = prompt
+    try JSONSerialization.data(withJSONObject: spec, options: .sortedKeys).write(to: url)
+    print("router spec: \(url.path) (\(prompt) prompt rows, \(steps.count) steps, \(fn.parts.count) layers)")
 }
 
 /// The reference's router gate logits of `base` (`_router_f32.npy`, `_router.npy`, [rows, L, E] fp32) for
 /// `--router-at`, after checking the positions against the run's `steps`; nil without the capture.
 func routerRefs(_ fn: FlashParts?, at: [Int], base: String, steps: Int) throws -> (f32: [Float], bf16: [Float])? {
-    guard let fn else { return nil }
+    guard let fn, !at.isEmpty else { return nil }
     if at.contains(where: { $0 < 1 || $0 > steps }) {
         let name = URL(fileURLWithPath: base).lastPathComponent
         throw UsageError("--router-at: \(name) has positions 1…\(steps) (0 is the prefill, not captured)")

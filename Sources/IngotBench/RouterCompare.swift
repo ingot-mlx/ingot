@@ -42,6 +42,18 @@ public enum RouterCompare {
         Array(logits.indices.sorted { logits[$0] > logits[$1] || (logits[$0] == logits[$1] && $0 < $1) }.prefix(k))
     }
 
+    /// A `--force-router` file ({row: {layer: experts}}) of ingot's experts: prompt row p of P is row p − (P − 1) (the
+    /// last, 0: logits row 0), step j (0-based) row j + 1. `prefill` and `steps` are [row][layer] → experts.
+    public static func forceSpec(prefill: [[[Int]]], steps: [[[Int]]]) -> [String: [String: [Int]]] {
+        func layers(_ ls: [[Int]]) -> [String: [Int]] {
+            Dictionary(uniqueKeysWithValues: ls.enumerated().map { (String($0), $1) })
+        }
+        var spec: [String: [String: [Int]]] = [:]
+        for (p, ls) in prefill.enumerated() { spec[String(p - (prefill.count - 1))] = layers(ls) }
+        for (j, ls) in steps.enumerated() { spec[String(j + 1)] = layers(ls) }
+        return spec
+    }
+
     public static func verdict(_ layers: [RouterLayer], k: Int) -> RouterVerdict {
         func rel(_ x: [Float], _ ref: [Float]) -> Float {
             var d = 0.0, n = 0.0

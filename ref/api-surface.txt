@@ -104,6 +104,7 @@
   --round-trace-out  [value]
   --route-trace  [value]
   --router-at  [value]
+  --router-spec  [value]
   --rows  [value]
   --seed  [value]
   --serve  [flag]

@@ -45,7 +45,9 @@ in the 0.x series (see "Versions and releases" in `docs/development.md`).
   where ingot's router error exceeds mlx-lm bf16's. The references come from `ref/logits_ref.py --router`
   and `ref/qwen4_vision_ref.py --router`; `ref/kl_npy.py --at P,…` gives mlx-lm bf16's own KL at those positions;
   `--force-router FILE` in both reference scripts forces chosen experts per row and layer, to tell a flip carried by
-  earlier near-ties from one at its own layer.
+  earlier near-ties from one at its own layer, also on the prompt's rows (rows 0 and below, 0 the prompt's last);
+  `--router-spec DIR` writes ingot's experts at every prompt row and step in `--force-router`'s format.
+  `qwen4_vision_ref.py logits` forces `<out>/<case>_gen_f32.json` when `--force` is not given.
 
 ### Changed
 
