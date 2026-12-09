@@ -9,12 +9,13 @@ step_close() {
 step() { step_close; STEP_NAME="$*"; STEP_T0=$SECONDS; printf '\n== %s (%d s)\n' "$*" "$SECONDS"; }
 
 # --- GPU steps ----------------------------------------------------------------------------------------------
-# run NAME command...: full output in .build/ci/NAME.log; shows the tail and fails if the command fails.
+# run NAME command...: full output in .build/ci/NAME.log; on failure shows swift test's failing tests (its `✘` lines)
+# when the log has them, else its tail, and fails.
 run() {
     local name="$1"; shift
     step "$name"
     if "$@" > "$LOG_DIR/$name.log" 2>&1; then grep "Test run with" "$LOG_DIR/$name.log" || tail -n 4 "$LOG_DIR/$name.log"
-    else tail -n 25 "$LOG_DIR/$name.log"; fail "$name (see $LOG_DIR/$name.log)"; fi
+    else grep '^✘' "$LOG_DIR/$name.log" | tail -n 25 || tail -n 25 "$LOG_DIR/$name.log"; fail "$name (see $LOG_DIR/$name.log)"; fi
 }
 
 # test_timings LOG: after a test process, its per-suite and per-kernel-case timings into $TIMES, as
@@ -47,5 +48,12 @@ lanes_wait() {
         grep -v '^#' "$LOG_DIR/lane-${LANE_NAMES[$i]}.txt" >> "$TIMES" || true
     done
     LANE_PIDS=(); LANE_NAMES=()
+    # The end of each failing lane last, where a tool that keeps only the last 20 lines of the output still sees it:
+    # up to its first FAILED (the test lane's toys run after a failing swift test), 15 lines, so that this header, those
+    # lines, the FAILED below and the wrapper's closing line fit in 20.
+    for i in $bad; do
+        printf '== failing lane %s (end of %s, up to its first FAILED)\n' "$i" "$LOG_DIR/lane-$i.out"
+        sed '/^FAILED: /q' "$LOG_DIR/lane-$i.out" | tail -n 15
+    done
     [ -z "$bad" ] || fail "failing lanes:$bad (see $LOG_DIR/lane-*.out)"
 }
