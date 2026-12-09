@@ -147,7 +147,8 @@ import Metal
         }
         print(
             String(
-                format: "listening on http://%@:%d/v1 (ready in %.1f s)", host, Int(port), Date().timeIntervalSince(t0)
+                format: "listening on http://%@:%d/v1 (ready in %.1f s)", host, Int(http.port ?? port),
+                Date().timeIntervalSince(t0)
             ))
     }
     // SIGHUP too: closing the terminal window must save the prefix cache like Ctrl-C does.
