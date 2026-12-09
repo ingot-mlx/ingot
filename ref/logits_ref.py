@@ -4,9 +4,9 @@ forced with mlx-lm's greedy (out/<gen>/<prompt>_mlx.json from gen_ref.py). Write
 quantized weights do not change): precision reference to compare mlx-lm bf16 and ingot
 (out/<gen>/<prompt>_logits_f32.npy). With --router, also each MoE layer's gate logits (fp32, the scores its top-k
 selects on) per row into out/<gen>/<prompt>_router[_f32].npy [n + 1, L, E], for ingot-dev kl --router-at. With
---force-router FILE ({row: {layer: [experts]}}; rows 1… the steps, 0 the prompt's last row, -k the row k before it),
-those rows' routers pick those experts (ingot's: ingot-dev --router-spec writes them): the counterfactual reference
-that tells a flip carried by earlier near-tie flips from one at its layer.
+--force-router FILE ({row: {layer: [experts]}, "prompt": length}; rows 1… the steps, 0 the prompt's last row, -k the
+row k before it, which need "prompt"), those rows' routers pick those experts (ingot's: ingot-dev --router-spec writes
+them): the counterfactual reference that tells a flip carried by earlier near-tie flips from one at its layer.
 
 Usage:
   .venv/bin/python logits_ref.py --model ~/Models/LFM2.5-24B-A2B-MLX-4bit-calib --pdir prompts-lfm --gen gen-lfm --prompt 512 --n 64
@@ -106,11 +106,15 @@ class _ForceTopK(nn.Module):
 
 
 def force_router(model, spec, rows):
-    """--force-router: wraps the router gate of each layer `spec` ({row: {layer: [experts]}}) names. Rows 1…`rows` are
-    the decode steps; 0 is the prompt's last row (logits row 0) and -k the row k before it (rows before the prompt's
-    first are never armed). Returns arm(first, n), to call before a forward over rows first…first + n − 1: it sets
-    each gate's wanted experts on those rows (none for rows outside `spec`)."""
+    """--force-router: wraps the router gate of each layer `spec` ({row: {layer: [experts]}}, and "prompt": the prompt's
+    length, which rows ≤ 0 need) names. Rows 1…`rows` are the decode steps; 0 is the prompt's last row (logits row 0)
+    and -k the row k before it. Returns arm(first, n, prompt), to call before a forward over rows first…first + n − 1
+    of a prompt of `prompt` rows: it sets each gate's wanted experts on those rows (none for rows outside `spec`)."""
+    spec = dict(spec)
+    plen = spec.pop("prompt", None)
     spec = {int(r): {int(l): set(e) for l, e in ls.items()} for r, ls in spec.items()}
+    if plen is None and any(r <= 0 for r in spec):
+        raise ValueError('--force-router: rows ≤ 0 need "prompt", the prompt\'s length (--router-spec writes it)')
     gates = {}
     for r, ls in spec.items():
         if r > rows:
@@ -122,7 +126,9 @@ def force_router(model, spec, rows):
             if l not in gates:
                 mlp.gate = gates[l] = _ForceTopK(mlp.gate, mlp.top_k, l)
 
-    def arm(first, n):
+    def arm(first, n, prompt):
+        if plen is not None and prompt != plen:
+            raise ValueError(f"--force-router: the spec is for a prompt of {plen} rows, this one has {prompt}")
         for l, g in gates.items():
             g.want = {r - first: (r, ls[l]) for r, ls in spec.items() if first <= r < first + n and l in ls}
 
@@ -147,7 +153,7 @@ def main():
     model, _ = load(resolve(a.model))
     if a.f32:
         model.set_dtype(mx.float32)
-    arm = lambda first, n: None
+    arm = lambda first, n, prompt: None
     if a.force_router:
         try:
             arm = force_router(model, json.load(open(a.force_router)), len(force))
@@ -156,13 +162,13 @@ def main():
     take = record_router(model) if a.router else None
     cache = make_prompt_cache(model)
     for s in range(0, len(ids), a.chunk):
-        arm(s - (len(ids) - 1), len(ids[s: s + a.chunk]))
+        arm(s - (len(ids) - 1), len(ids[s: s + a.chunk]), len(ids))
         logits = model(mx.array(ids[s: s + a.chunk])[None], cache=cache)
         mx.eval(logits)
     rows = [np.array(logits[0, -1].astype(mx.float32))]
     routers = [take()] if take else []
     for j, t in enumerate(force, 1):
-        arm(j, 1)
+        arm(j, 1, len(ids))
         logits = model(mx.array([[t]]), cache=cache)
         rows.append(np.array(logits[0, -1].astype(mx.float32)))
         if take:

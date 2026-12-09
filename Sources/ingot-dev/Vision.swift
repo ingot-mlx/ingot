@@ -271,7 +271,7 @@ import IngotServe
         ctx: ctx, store: store, config: cfg, maxCtx: (lens.max() ?? 0) + n + 64, options: try engineOptions(cfg))
     let tower = try VisionTower(ctx: ctx, store: store, config: vc)
     let V = m.vocab
-    let specDir = args.opts["router-spec"]
+    let specDir = try routerSpecDir()
     let fn = try routerCapture(m, routerAt, spec: specDir != nil)
     // With --router-at, every case's positions and router files before any run.
     let rrefs = try cases.map { c in

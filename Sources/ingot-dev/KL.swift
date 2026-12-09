@@ -94,7 +94,7 @@ import Metal
         ctx: ctx, store: try SafetensorsStore(directory: dir), config: cfg, maxCtx: maxCtx,
         options: try engineOptions(cfg))
     let V = m.vocab
-    let specDir = args.opts["router-spec"]
+    let specDir = try routerSpecDir()
     let fn = try routerCapture(m, routerAt, spec: specDir != nil)
     func logp(_ p: UnsafePointer<Float>) -> [Double] {
         var mx = -Double.infinity
@@ -175,9 +175,23 @@ func routerPositions() throws -> [Int] {
     }
 }
 
-/// `--router-at` given to a command that does not read it.
-func routerAtElsewhere(_ what: String) -> UsageError {
-    UsageError("--router-at: only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
+/// `--router-at` or `--router-spec` given.
+var routerOptionGiven: Bool { args.opts["router-at"] != nil || args.opts["router-spec"] != nil }
+
+/// `--router-at` or `--router-spec` given to a command that does not read them.
+func routerOptionElsewhere(_ what: String) -> UsageError {
+    let opt = args.opts["router-at"] != nil ? "--router-at" : "--router-spec"
+    return UsageError("\(opt): only with kl --ref mlx|mlx-f32 and vision --kl, not \(what)")
+}
+
+/// `--router-spec DIR`: the directory, checked before any run (the file is written after it); nil without.
+func routerSpecDir() throws -> String? {
+    guard let d = args.opts["router-spec"] else { return nil }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue else {
+        throw UsageError("--router-spec: \(d) is not a directory")
+    }
+    return d
 }
 
 /// The router capture on for `--router-at` and `--router-spec` (`spec`, which also captures the prompt rows): the
@@ -197,17 +211,17 @@ func routerCapture(_ m: HybridModel, _ at: [Int], spec: Bool) throws -> FlashPar
 
 /// `--router-spec DIR`: ingot's experts at the `prompt` rows (the prefill's capture) and at each step (`steps`,
 /// [step][layer] → experts) into `DIR/<name>_router_spec.json`, the `--force-router` file of ref/logits_ref.py and
-/// ref/qwen4_vision_ref.py (`RouterCompare.forceSpec`: prompt rows up to 0, steps from 1).
+/// ref/qwen4_vision_ref.py (`RouterCompare.forceSpec`: prompt rows up to 0, steps from 1), with `"prompt"`: its length.
 func writeRouterSpec(_ fn: FlashParts, prompt: Int, steps: [[[Int]]], dir: String, name: String) throws {
     let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name)_router_spec.json")
-    let enc = JSONEncoder()
-    enc.outputFormatting = .sortedKeys
     // The prefill's capture: per layer, K experts by rank per absolute position.
     let per = fn.routerCapture!.prefill.map { $0.contents().bindMemory(to: UInt32.self, capacity: $0.length / 4) }
     let K = fn.K
     let prefill = (0..<prompt).map { r in per.map { p in (0..<K).map { Int(p[r * K + $0]) } } }
-    let spec = RouterCompare.forceSpec(prefill: prefill, steps: steps)
-    try enc.encode(spec).write(to: url)
+    // The prompt's length next to the rows: rows ≤ 0 count from its last row (the reference scripts check it).
+    var spec: [String: Any] = RouterCompare.forceSpec(prefill: prefill, steps: steps)
+    spec["prompt"] = prompt
+    try JSONSerialization.data(withJSONObject: spec, options: .sortedKeys).write(to: url)
     print("router spec: \(url.path) (\(prompt) prompt rows, \(steps.count) steps, \(fn.parts.count) layers)")
 }
 

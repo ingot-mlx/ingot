@@ -198,9 +198,9 @@ The scripts, in `ref/`:
 - `logits_ref.py [--f32]`, `prefix_ref.py`: logits for `ingot-dev kl --ref mlx|mlx-f32|mlx-prefix`.
   `logits_ref.py --router` (and `qwen4_vision_ref.py --router`) also records each MoE layer's gate logits per row,
   `<prompt>_router[_f32].npy` [rows, L, E], for `--router-at`. `--force-router FILE` (JSON `{row: {layer: [experts]}}`,
-  rows 1… the steps, 0 the prompt's last row and -k the row k before it; `qwen4_vision_ref.py` in mode `logits` only)
-  makes those rows' routers pick those experts, swapping gate logits: the reference to run `--router-at` against, to
-  tell drift from a flip at its own layer. `ingot-dev kl --ref mlx|mlx-f32` and `vision --kl` with `--router-spec DIR`
+  rows 1… the steps, 0 the prompt's last row and -k the row k before it, which need `"prompt"`: the prompt's length;
+  `qwen4_vision_ref.py` in mode `logits` only) makes those rows' routers pick those experts, swapping gate logits:
+  the reference to run `--router-at` against, to tell drift from a flip at its own layer. `ingot-dev kl --ref mlx|mlx-f32` and `vision --kl` with `--router-spec DIR`
   write ingot's experts at every prompt row and step as such a file (`DIR/<prompt or case>_router_spec.json`).
   `qwen4_vision_ref.py logits` forces the ids of `--force`, by default `<out>/<case>_gen_f32.json` (what `vision --kl`
   forces; mode `ref --f32` writes it).

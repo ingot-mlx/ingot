@@ -349,7 +349,7 @@ def run_case(a, case_path, tower, model):
     cache = make_prompt_cache(model)
     logits = None
     for s in range(0, len(ids), a.chunk):
-        a.arm(s - (len(ids) - 1), len(ids[s:s + a.chunk]))
+        a.arm(s - (len(ids) - 1), len(ids[s:s + a.chunk]), len(ids))
         logits = model(mx.array(ids[s:s + a.chunk])[None], cache=cache, input_embeddings=emb[:, s:s + a.chunk])
         mx.eval(logits)
     # --router: the gate logits of each row next to its logits row (_router{tag}.npy, [rows, L, E]).
@@ -379,7 +379,7 @@ def run_case(a, case_path, tower, model):
     force = json.load(open(force_file(a, case_path)))["ids"][: a.n]
     rows = [np.array(logits[0, -1].astype(mx.float32))]
     for j, t in enumerate(force, 1):
-        a.arm(j, 1)
+        a.arm(j, 1, len(ids))
         rows.append(np.array(model(mx.array([[t]]), cache=cache)[0, -1].astype(mx.float32)))
         if a.take:
             routers.append(a.take())
@@ -413,7 +413,7 @@ def main():
     ap.add_argument("--force-router", metavar="FILE",
                     help="mode logits: JSON {row: {layer: [experts]}}: those rows pick these experts (ingot's)")
     a = ap.parse_args()
-    a.take, a.arm = None, lambda first, n: None
+    a.take, a.arm = None, lambda first, n, prompt: None
     if a.force_router and a.mode != "logits":
         ap.error("--force-router: mode logits only")
     if a.mode == "logits":
