@@ -84,6 +84,8 @@ SCRIPTS=scripts/ci
 . "$SCRIPTS/lib.sh"; . "$SCRIPTS/static.sh"; . "$SCRIPTS/toys.sh"; . "$SCRIPTS/real.sh"; . "$SCRIPTS/fidelity.sh"
 
 TOYDIR="${TOY_DIR:-$HOME/.cache/ingot/toy}"
+# The CI's own SwiftPM dependency cache (ci_swift_build), never the shared one other swift processes use.
+SPM_CACHE="$HOME/.cache/ingot/swiftpm"
 DEV=.build/release/ingot-dev
 
 REAL_TAGS=""

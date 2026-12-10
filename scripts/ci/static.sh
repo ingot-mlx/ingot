@@ -39,17 +39,25 @@ if [ "$DEADCODE" = 1 ]; then
     command -v periphery >/dev/null || fail "periphery is not installed (brew install --build-from-source periphery)"
     # Periphery 3.8 calls `swift build --build-tests false`, which SwiftPM 6.4 no longer accepts: it is built
     # separately with the index and passed with --skip-build (configuration in .periphery.yml).
-    $CI_GPU_WRAP swift build --build-tests --enable-index-store --scratch-path .build/periphery > "$LOG_DIR/periphery-build.log" 2>&1 \
+    ci_swift_build --build-tests --enable-index-store --scratch-path .build/periphery > "$LOG_DIR/periphery-build.log" 2>&1 \
         || fail "build for Periphery"
     periphery scan --quiet --relative-results > "$LOG_DIR/periphery.txt" 2>&1 || true
     echo "$(grep -c 'warning:' "$LOG_DIR/periphery.txt" || true) warnings ($LOG_DIR/periphery.txt)"
 fi
 }
 
+# `swift build` on the CI's own dependency cache. On the shared one, the first fetch of a fresh tree starts a detached
+# `git maintenance`, whose maintenance.lock vanishes while another swift process copies the mirror ("skipping cache
+# due to an error"). --force-resolved-versions builds the pins of Package.resolved: no fetch once cached (no network).
+ci_swift_build() {
+    echo "SwiftPM dependency cache: $SPM_CACHE"
+    $CI_GPU_WRAP swift build --cache-path "$SPM_CACHE" --force-resolved-versions "$@"
+}
+
 # The release build (ingot and ingot-dev); --toy also fails on its warnings (ci_static).
 ci_build() {
     step "build (release)"
-    $CI_GPU_WRAP swift build -c release > "$LOG_DIR/build.log" 2>&1 || { grep -E 'error:' "$LOG_DIR/build.log" | head -20; fail "swift build"; }
+    ci_swift_build -c release > "$LOG_DIR/build.log" 2>&1 || { grep -E 'error:' "$LOG_DIR/build.log" | head -20; fail "swift build"; }
     tail -n 1 "$LOG_DIR/build.log"
 }
 
