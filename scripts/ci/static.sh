@@ -9,7 +9,12 @@ scripts/api_surface.py --exp-check || fail "Sources/ uses EngineOptions.exp (onl
 scripts/api_surface.py --check || fail "ref/api-surface.txt out of date: regenerate with scripts/api_surface.py and review the diff"
 
 ci_build
-if grep -q 'warning:' "$LOG_DIR/build.log"; then fail "the build gives warnings (see $LOG_DIR/build.log)"; fi
+warns=$(build_warnings "$LOG_DIR/build.log")
+if [ -n "$warns" ]; then
+    printf '== build warnings (%d distinct, up to 15 below; a path outside Sources/ is the toolchain, SDK, linker or environment)\n' "$(echo "$warns" | wc -l)"
+    echo "$warns" | sed -n 1,15p   # not head: it would SIGPIPE echo under pipefail when there are many warnings
+    fail "the build gives warnings (see $LOG_DIR/build.log)"
+fi
 
 step "SwiftLint (--strict: fails on any warning)"
 if command -v swiftlint >/dev/null; then
@@ -46,4 +51,14 @@ ci_build() {
     step "build (release)"
     $CI_GPU_WRAP swift build -c release > "$LOG_DIR/build.log" 2>&1 || { grep -E 'error:' "$LOG_DIR/build.log" | head -20; fail "swift build"; }
     tail -n 1 "$LOG_DIR/build.log"
+}
+
+# The distinct warning lines of a build log, in order: without colour or links, without the source snippets that repeat
+# their header, and with the paths of this checkout relative to it.
+build_warnings() {
+    awk -v pwd="$PWD/" '
+        { gsub(/\033\[[0-9;]*m/, ""); gsub(/\033\]8;;[^\033]*\033\\/, "") }
+        !/warning:/ || /^ *[0-9]* *\|/ { next }
+        { if (index($0, pwd) == 1) $0 = substr($0, length(pwd) + 1) }
+        !seen[$0]++' "$1"
 }
